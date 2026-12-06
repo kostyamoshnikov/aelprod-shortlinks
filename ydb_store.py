@@ -18,8 +18,9 @@ class YdbStore:
         params = {"$" + key: value for key, value in values.items()}
 
         def execute(session):
+            prepared = session.prepare(declarations + "\n" + statement)
             result = session.transaction(ydb.SerializableReadWrite()).execute(
-                declarations + "\n" + statement, params, commit_tx=True,
+                prepared, params, commit_tx=True,
                 settings=ydb.BaseRequestSettings().with_timeout(3).with_operation_timeout(2),
             )
             return result[0].rows if result else []
@@ -40,7 +41,7 @@ class YdbStore:
                 $today = SELECT code, total FROM daily_clicks WHERE day = $day;
                 UPSERT INTO daily_clicks (code, day, total, expires_at)
                 SELECT l.code AS code, $day AS day,
-                       COALESCE(d.total, CAST(0 AS Uint64)) + CAST(1 AS Uint64) AS total,
+                       Unwrap(COALESCE(d.total, CAST(0 AS Uint64)) + CAST(1 AS Uint64)) AS total,
                        $expires AS expires_at
                 FROM links AS l
                 LEFT JOIN $today AS d ON l.code = d.code
@@ -86,7 +87,7 @@ class YdbStore:
                       FROM daily_clicks WHERE day >= $begin GROUP BY code;
             SELECT l.*, COALESCE(c.clicks, CAST(0 AS Uint64)) AS clicks
             FROM links AS l LEFT JOIN $counts AS c ON l.code = c.code
-            ORDER BY l.created_at DESC, l.code;
+            ORDER BY created_at DESC, code;
         """, begin=begin)
 
     def report(self, begin):
