@@ -55,7 +55,7 @@ LOG = logging.getLogger("aelshort")
 def configuration():
     origin = os.getenv("AELSHORT_ORIGIN", SHORT_DOMAIN).rstrip("/")
     local = re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}", origin)
-    gateway = re.fullmatch(r"https://[a-z0-9]+\.apigw\.yandexcloud\.net", origin)
+    gateway = re.fullmatch(r"https://[a-z0-9]+(?:\.[a-z0-9]+)?\.apigw\.yandexcloud\.net", origin)
     if origin != SHORT_DOMAIN and not (local or gateway):
         raise RuntimeError("AELSHORT_ORIGIN должен указывать на aelprod.ru или тестовый адрес")
     token = os.environ.get("AELSHORT_ADMIN_TOKEN", "")
