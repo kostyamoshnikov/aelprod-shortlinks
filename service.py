@@ -29,6 +29,8 @@ from starlette.staticfiles import StaticFiles
 ROOT = Path(__file__).resolve().parent
 SITE = "https://aelita-production.ru"
 SHORT_DOMAIN = "https://aelprod.ru"
+SHORT_ALIAS = "https://go.aelita-production.ru"
+PUBLIC_SHORT_ORIGINS = (SHORT_DOMAIN, SHORT_ALIAS)
 MSK = ZoneInfo("Europe/Moscow")
 RETENTION_DAYS = 365
 CHANNELS = {
@@ -56,14 +58,22 @@ def configuration():
     origin = os.getenv("AELSHORT_ORIGIN", SHORT_DOMAIN).rstrip("/")
     local = re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}", origin)
     gateway = re.fullmatch(r"https://[a-z0-9]+(?:\.[a-z0-9]+)?\.apigw\.yandexcloud\.net", origin)
-    if origin != SHORT_DOMAIN and not (local or gateway):
+    if origin not in PUBLIC_SHORT_ORIGINS and not (local or gateway):
         raise RuntimeError("AELSHORT_ORIGIN должен указывать на aelprod.ru или тестовый адрес")
+    partner_hosts = frozenset(filter(None, (
+        host.strip().lower() for host in os.getenv("AELSHORT_PARTNER_HOSTS", "").split(",")
+    )))
+    if any(not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}", host)
+           or host in {urlsplit(item).hostname for item in (*PUBLIC_SHORT_ORIGINS, origin)}
+           or host.endswith(".apigw.yandexcloud.net") for host in partner_hosts):
+        raise RuntimeError("AELSHORT_PARTNER_HOSTS должен содержать точные домены партнёров")
     token = os.environ.get("AELSHORT_ADMIN_TOKEN", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise RuntimeError("Задайте случайный AELSHORT_ADMIN_TOKEN длиной от 32 символов")
     return {
         "db": Path(os.environ.get("AELSHORT_DATABASE", ROOT / "data" / "links.sqlite3")),
         "origin": origin,
+        "partner_hosts": partner_hosts,
         "auth": b"Basic " + base64.b64encode(f"team:{token}".encode()),
         "csrf": hmac.new(token.encode(), b"aelprod-admin-form-v1", hashlib.sha256).hexdigest(),
     }
@@ -138,17 +148,18 @@ def valid_code(code):
     return bool(CODE.fullmatch(code) and code not in RESERVED)
 
 
-def approved_destination(value):
+def approved_destination(value, partner_hosts=()):
     if not value or len(value) > 1600 or any(ord(char) <= 32 or ord(char) == 127 for char in value):
-        raise ValueError("Укажи полный HTTPS-адрес публичной страницы Аэлиты.")
+        raise ValueError("Укажи полный HTTPS-адрес публичной страницы.")
     try:
         parts = urlsplit(value)
         path = unquote(parts.path or "/", errors="strict")
         query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=5, errors="strict")
     except ValueError as exc:
         raise ValueError("Проверь формат адреса назначения.") from exc
-    if parts.scheme != "https" or parts.netloc.lower() != "aelita-production.ru" or parts.fragment:
-        raise ValueError("Адрес должен вести на https://aelita-production.ru без фрагмента.")
+    host = parts.netloc.lower()
+    if parts.scheme != "https" or parts.fragment:
+        raise ValueError("Нужен HTTPS-адрес без фрагмента.")
     segments = path.strip("/").lower().split("/")
     if (not SAFE_PATH.fullmatch(path) or "//" in path or
             any(part in PRIVATE_SEGMENTS or part in {".", ".."} for part in segments)):
@@ -156,7 +167,19 @@ def approved_destination(value):
     if any(key not in ALLOWED_QUERY or len(vals) != 1 or
            not TRACKING_TAG.fullmatch(vals[0]) for key, vals in query.items()):
         raise ValueError("В адрес можно добавить только обычные UTM-метки.")
-    return urlunsplit(("https", "aelita-production.ru", path,
+    if host == "t.me":
+        allowed = bool(re.fullmatch(r"/(?:s/)?[A-Za-z][A-Za-z0-9_]{3,31}(?:/[0-9]+)?/?", path))
+        allowed = allowed and not {"share", "proxy", "socks", "login", "joinchat", "addlist"}.intersection(segments)
+    elif host == "vk.com":
+        allowed = bool(re.fullmatch(r"/[A-Za-z0-9_][A-Za-z0-9_.-]{1,79}/?", path))
+        allowed = allowed and not {"away.php", "redirect.php", "login.php", "authorize", "share.php"}.intersection(segments)
+    elif re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.timepad\.ru", host):
+        allowed = bool(re.fullmatch(r"/event/[0-9]+/?", path))
+    else:
+        allowed = host == "aelita-production.ru" or host in partner_hosts
+    if not allowed:
+        raise ValueError("Укажи публичную страницу Аэлиты, мероприятие Timepad, страницу Telegram или VK либо согласованный домен партнёра.")
+    return urlunsplit(("https", host, path,
                        urlencode([(key, vals[0]) for key, vals in query.items()]), ""))
 
 
@@ -166,13 +189,13 @@ def checked_code(value, origin):
         return raw
     if not raw or len(raw) > 1024:
         return None
-    if raw.lower().startswith("aelprod.ru/"):
+    if any(raw.lower().startswith(urlsplit(item).netloc + "/") for item in (*PUBLIC_SHORT_ORIGINS, origin)):
         raw = "https://" + raw
     try:
         parts = urlsplit(raw)
     except ValueError:
         return None
-    if f"{parts.scheme}://{parts.netloc.lower()}" not in (SHORT_DOMAIN, origin):
+    if f"{parts.scheme}://{parts.netloc.lower()}" not in (*PUBLIC_SHORT_ORIGINS, origin):
         return None
     code = parts.path.strip("/")
     return code if valid_code(code) else None
@@ -242,11 +265,14 @@ def verify(request):
         return page("Ссылка отключена", render("result", status="Выпущена Аэлитой",
                     title="Ссылка отключена", detail="Команда Аэлиты остановила переход по этой ссылке.",
                     target="", action=""), 410)
-    destination = escape(approved_destination(row["destination"]))
+    try:
+        destination = escape(approved_destination(row["destination"], config["partner_hosts"]))
+    except ValueError:
+        return PlainTextResponse("Переход временно недоступен.", status_code=503)
     detail = render("result", status="Выпущена Аэлитой", title="Официальная ссылка",
                     detail="Перед переходом можно сверить адрес назначения.",
                     target=f'<p class="target">{destination}</p>',
-                    action=f'<a class="button" href="/{code}">Перейти на сайт Аэлиты <span aria-hidden="true">→</span></a>')
+                    action=f'<a class="button" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>')
     return page("Официальная ссылка", detail)
 
 
@@ -257,7 +283,7 @@ def redirect(request):
     if row is None or not row["active"]:
         return verify(request)
     try:
-        destination = approved_destination(row["destination"])
+        destination = approved_destination(row["destination"], config["partner_hosts"])
     except ValueError:
         return PlainTextResponse("Переход временно недоступен.", status_code=503)
     if click_counts(request):
@@ -291,10 +317,19 @@ def stats(config, days):
         """, (cutoff(days),)).fetchall()
 
 
+def display_origin(request, config):
+    host = request.url.netloc.lower()
+    for origin in (*PUBLIC_SHORT_ORIGINS, config["origin"]):
+        if host == urlsplit(origin).netloc:
+            return origin
+    return config["origin"]
+
+
 def dashboard(request, error="", code=200, fields=None):
     config = request.app.state.config
     days = chosen_period(request)
     rows = stats(config, int(days))
+    origin = display_origin(request, config)
     fields = fields or {}
     channels = "".join(
         f'<option value="{key}"{" selected" if fields.get("channel") == key else ""}>{escape(label)}</option>'
@@ -304,8 +339,8 @@ def dashboard(request, error="", code=200, fields=None):
         f'<option value="{value}"{" selected" if value == days else ""}>{value} дн.</option>'
         for value in sorted(PERIODS, key=int)
     )
-    table = "".join(render("row", code=row["code"], url=escape(f'{config["origin"]}/{row["code"]}'),
-                           short=escape(f'{urlsplit(config["origin"]).netloc}/{row["code"]}'),
+    table = "".join(render("row", code=row["code"], url=escape(f'{origin}/{row["code"]}'),
+                           short=escape(f'{urlsplit(origin).netloc}/{row["code"]}'),
                            campaign=escape(row["campaign"]), placement=escape(row["placement"]),
                            channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"],
                            state="Работает" if row["active"] else "Отключена",
@@ -326,7 +361,7 @@ def admin(request):
 
 async def checked_form(request):
     config = request.app.state.config
-    if request.headers.get("origin") != config["origin"]:
+    if request.headers.get("origin") not in (*PUBLIC_SHORT_ORIGINS, config["origin"]):
         raise PermissionError
     if request.headers.get("content-type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
         raise ValueError("Ожидалась форма кабинета.")
@@ -351,7 +386,7 @@ def label(value, field):
 
 
 def save_link(config, fields):
-    destination = approved_destination(fields.get("destination", "").strip())
+    destination = approved_destination(fields.get("destination", "").strip(), config["partner_hosts"])
     code = fields.get("code", "").strip()
     if code and not valid_code(code):
         raise ValueError("Для кода используй строчные латинские буквы, цифры и дефис.")
@@ -419,6 +454,7 @@ def csv_report(request):
         return denied
     config = request.app.state.config
     begin = cutoff(int(chosen_period(request)))
+    origin = display_origin(request, config)
     output = io.StringIO(newline="")
     writer = csv.writer(output, delimiter=";")
     writer.writerow(["Дата (МСК)", "Ссылка", "Кампания", "Канал", "Размещение", "Переходы"])
@@ -432,7 +468,7 @@ def csv_report(request):
                 WHERE d.day >= ? ORDER BY d.day DESC, l.code
             """, (begin,)).fetchall()
     for row in rows:
-        writer.writerow([row["day"], f'{config["origin"]}/{row["code"]}', csv_cell(row["campaign"]),
+        writer.writerow([row["day"], f'{origin}/{row["code"]}', csv_cell(row["campaign"]),
                          CHANNELS[row["channel"]], csv_cell(row["placement"]), row["total"]])
     return Response(output.getvalue().encode("utf-8-sig"), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="aelprod-clicks.csv"'})
