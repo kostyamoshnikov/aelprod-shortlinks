@@ -54,8 +54,10 @@ LOG = logging.getLogger("aelshort")
 
 def configuration():
     origin = os.getenv("AELSHORT_ORIGIN", SHORT_DOMAIN).rstrip("/")
-    if origin != SHORT_DOMAIN and not re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}", origin):
-        raise RuntimeError("AELSHORT_ORIGIN должен быть https://aelprod.ru или HTTP на 127.0.0.1 для теста")
+    local = re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}", origin)
+    gateway = re.fullmatch(r"https://[a-z0-9]+\.apigw\.yandexcloud\.net", origin)
+    if origin != SHORT_DOMAIN and not (local or gateway):
+        raise RuntimeError("AELSHORT_ORIGIN должен указывать на aelprod.ru или тестовый адрес")
     token = os.environ.get("AELSHORT_ADMIN_TOKEN", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise RuntimeError("Задайте случайный AELSHORT_ADMIN_TOKEN длиной от 32 символов")
@@ -179,6 +181,8 @@ def checked_code(value, origin):
 def lookup(config, code):
     if not valid_code(code):
         return None
+    if store := config.get("store"):
+        return store.lookup(code)
     with database(config) as conn:
         return conn.execute("SELECT * FROM links WHERE code = ?", (code,)).fetchone()
 
@@ -192,14 +196,17 @@ def click_counts(request):
 
 
 def add_click(config, code):
-    day = datetime.now(MSK).date().isoformat()
+    day = datetime.now(MSK).date()
+    if store := config.get("store"):
+        store.add_click(code, day, RETENTION_DAYS)
+        return
     try:
         with database(config, timeout=0.25) as conn:
             conn.execute("""
                 INSERT INTO daily_clicks (code, day, total)
                 SELECT code, ?, 1 FROM links WHERE code = ? AND active = 1
                 ON CONFLICT(code, day) DO UPDATE SET total = total + 1
-            """, (day, code))
+            """, (day.isoformat(), code))
     except sqlite3.Error:
         LOG.warning("Один переход не попал в суточный итог")
 
@@ -272,6 +279,8 @@ def chosen_period(request):
 
 
 def stats(config, days):
+    if store := config.get("store"):
+        return store.stats(cutoff(days))
     with database(config) as conn:
         return conn.execute("""
             SELECT l.*, COALESCE(SUM(d.total), 0) AS clicks
@@ -296,7 +305,7 @@ def dashboard(request, error="", code=200, fields=None):
         for value in sorted(PERIODS, key=int)
     )
     table = "".join(render("row", code=row["code"], url=escape(f'{config["origin"]}/{row["code"]}'),
-                           short=escape(f'aelprod.ru/{row["code"]}'),
+                           short=escape(f'{urlsplit(config["origin"]).netloc}/{row["code"]}'),
                            campaign=escape(row["campaign"]), placement=escape(row["placement"]),
                            channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"],
                            state="Работает" if row["active"] else "Отключена",
@@ -353,19 +362,25 @@ def save_link(config, fields):
         raise ValueError("Выбери канал размещения.")
     for _ in range(5):
         new_code = code or secrets.token_hex(4)
-        with database(config) as conn:
-            result = conn.execute("""
-                INSERT INTO links (code, destination, campaign, channel, placement, created_at)
-                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO NOTHING
-            """, (new_code, destination, campaign, channel, placement, datetime.now(timezone.utc).isoformat()))
-            if result.rowcount:
-                return
+        created = datetime.now(timezone.utc).isoformat()
+        if store := config.get("store"):
+            inserted = store.insert_link(new_code, destination, campaign, channel, placement, created)
+        else:
+            with database(config) as conn:
+                inserted = conn.execute("""
+                    INSERT INTO links (code, destination, campaign, channel, placement, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO NOTHING
+                """, (new_code, destination, campaign, channel, placement, created)).rowcount
+        if inserted:
+            return
         if code:
             break
     raise ValueError("Этот код занят. Укажи другой код.")
 
 
 def set_state(config, code, active):
+    if store := config.get("store"):
+        return store.set_state(code, active)
     with database(config) as conn:
         return conn.execute("UPDATE links SET active = ? WHERE code = ?", (int(active), code)).rowcount
 
@@ -407,22 +422,29 @@ def csv_report(request):
     output = io.StringIO(newline="")
     writer = csv.writer(output, delimiter=";")
     writer.writerow(["Дата (МСК)", "Ссылка", "Кампания", "Канал", "Размещение", "Переходы"])
-    with database(config) as conn:
-        rows = conn.execute("""
-            SELECT d.day, d.total, l.code, l.campaign, l.channel, l.placement
-            FROM daily_clicks d JOIN links l ON l.code = d.code
-            WHERE d.day >= ? ORDER BY d.day DESC, l.code
-        """, (begin,))
-        for row in rows:
-            writer.writerow([row["day"], f'{config["origin"]}/{row["code"]}', csv_cell(row["campaign"]),
-                             CHANNELS[row["channel"]], csv_cell(row["placement"]), row["total"]])
+    if store := config.get("store"):
+        rows = store.report(begin)
+    else:
+        with database(config) as conn:
+            rows = conn.execute("""
+                SELECT d.day, d.total, l.code, l.campaign, l.channel, l.placement
+                FROM daily_clicks d JOIN links l ON l.code = d.code
+                WHERE d.day >= ? ORDER BY d.day DESC, l.code
+            """, (begin,)).fetchall()
+    for row in rows:
+        writer.writerow([row["day"], f'{config["origin"]}/{row["code"]}', csv_cell(row["campaign"]),
+                         CHANNELS[row["channel"]], csv_cell(row["placement"]), row["total"]])
     return Response(output.getvalue().encode("utf-8-sig"), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="aelprod-clicks.csv"'})
 
 
 def health(request):
-    with database(request.app.state.config) as conn:
-        conn.execute("SELECT 1 FROM links LIMIT 1").fetchone()
+    config = request.app.state.config
+    if store := config.get("store"):
+        store.health()
+    else:
+        with database(config) as conn:
+            conn.execute("SELECT 1 FROM links LIMIT 1").fetchone()
     return PlainTextResponse("ok")
 
 

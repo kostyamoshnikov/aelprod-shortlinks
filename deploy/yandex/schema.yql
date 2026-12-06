@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS links (
+    code Utf8 NOT NULL,
+    destination Utf8 NOT NULL,
+    campaign Utf8 NOT NULL,
+    channel Utf8 NOT NULL,
+    placement Utf8 NOT NULL,
+    created_at Utf8 NOT NULL,
+    active Bool NOT NULL,
+    PRIMARY KEY (code)
+);
+
+CREATE TABLE IF NOT EXISTS daily_clicks (
+    code Utf8 NOT NULL,
+    day Utf8 NOT NULL,
+    total Uint64 NOT NULL,
+    expires_at Timestamp NOT NULL,
+    PRIMARY KEY (code, day)
+) WITH (TTL = Interval("PT0S") ON expires_at);

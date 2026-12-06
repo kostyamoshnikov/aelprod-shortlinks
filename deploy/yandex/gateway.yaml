@@ -1,0 +1,30 @@
+openapi: 3.0.0
+info:
+  title: AELITA Shortlinks
+  version: 0.1.0
+paths:
+  /:
+    x-yc-apigateway-any-method:
+      operationId: home
+      responses:
+        default:
+          description: Application response
+      x-yc-apigateway-integration: &function
+        type: cloud_functions
+        function_id: REPLACE_FUNCTION_ID
+        service_account_id: REPLACE_GATEWAY_SERVICE_ACCOUNT_ID
+        tag: production
+        payload_format_version: '2.0'
+  /{proxy+}:
+    x-yc-apigateway-any-method:
+      operationId: application
+      parameters:
+        - name: proxy
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        default:
+          description: Application response
+      x-yc-apigateway-integration: *function
