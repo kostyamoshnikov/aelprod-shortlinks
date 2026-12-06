@@ -1,0 +1,23 @@
+[Unit]
+Description=AELITA PRODUCTION short links
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=aelprod
+StateDirectoryMode=0700
+WorkingDirectory=/opt/aelprod
+Environment=AELSHORT_ORIGIN=https://aelprod.ru
+Environment=AELSHORT_DATABASE=/var/lib/aelprod/links.sqlite3
+EnvironmentFile=/etc/aelprod.env
+ExecStart=/opt/aelprod/.venv/bin/uvicorn service:app --host 127.0.0.1 --port 8765 --workers 1 --no-access-log --no-proxy-headers
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

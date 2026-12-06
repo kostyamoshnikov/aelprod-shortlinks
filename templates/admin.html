@@ -1,0 +1,60 @@
+<div class="shell dashboard">
+  <section class="panel" aria-labelledby="issue-heading">
+    <h1 id="issue-heading">Выпустить короткую ссылку</h1>
+    <p class="intro">Для каждого поста, афиши и рассылки создавай отдельный код.</p>
+    $error
+    <form method="post" action="/admin/links" class="issue-form">
+      <input type="hidden" name="csrf" value="$csrf">
+      <label class="full">
+        Публичный адрес на сайте Аэлиты
+        <input type="url" name="destination" required maxlength="1600" placeholder="https://aelita-production.ru/…" value="$destination">
+      </label>
+      <label>Кампания
+        <input type="text" name="campaign" required maxlength="100" placeholder="Одержимость" value="$campaign">
+      </label>
+      <label>Канал
+        <select name="channel">$channels</select>
+      </label>
+      <label>Размещение
+        <input type="text" name="placement" required maxlength="100" placeholder="Пост о старте продаж" value="$placement">
+      </label>
+      <label>Короткий код <span class="optional">(необязательно)</span>
+        <input type="text" name="code" maxlength="48" pattern="[a-z0-9][a-z0-9\-]{0,47}" placeholder="od-tg" autocomplete="off" spellcheck="false" value="$code">
+      </label>
+      <div class="full"><button type="submit">Выпустить <span aria-hidden="true">→</span></button></div>
+    </form>
+  </section>
+  <section class="panel" aria-labelledby="report-heading">
+    <div class="report-heading">
+      <div>
+        <h2 id="report-heading">Статистика размещений</h2>
+        <p class="report-summary">Переходы за $days дн. <strong>$clicks</strong> · Ссылки в реестре <strong>$count</strong></p>
+      </div>
+      <form class="period" method="get" action="/admin/" aria-label="Период отчёта">
+        <label for="days">Период</label>
+        <select id="days" name="days">$periods</select>
+        <button type="submit" class="secondary">Показать</button>
+        <a class="button secondary" href="/admin/clicks.csv?days=$days">Скачать CSV</a>
+      </form>
+    </div>
+    $empty
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Короткая ссылка</th><th scope="col">Кампания и размещение</th><th scope="col">Переходы</th><th scope="col">Статус</th><th scope="col">Действия</th></tr></thead>
+        <tbody>$table</tbody>
+      </table>
+    </div>
+    <output id="feedback" aria-live="polite"></output>
+  </section>
+</div>
+<dialog id="qr-dialog" aria-labelledby="qr-title">
+  <form method="dialog" class="dialog-heading">
+    <h2 id="qr-title">QR-код размещения</h2>
+    <button class="secondary" type="submit">Закрыть</button>
+  </form>
+  <canvas id="qr-canvas" role="img" aria-label="QR-код короткой ссылки"></canvas>
+  <div class="dialog-actions">
+    <a class="button" id="qr-download" download>Скачать PNG</a>
+    <span id="qr-url"></span>
+  </div>
+</dialog>
