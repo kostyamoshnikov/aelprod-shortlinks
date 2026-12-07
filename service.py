@@ -48,6 +48,10 @@ SAFE_PATH = re.compile(r"/[A-Za-z0-9/._~-]*")
 ALLOWED_QUERY = {"utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"}
 PRIVATE_SEGMENTS = {"account", "admin", "api", "auth", "go", "login", "out", "redirect", "reset"}
 TRACKING_TAG = re.compile(r"[\w.-]{1,120}")
+CLICKER_TAG = re.compile(r"[0-9a-fA-F]{8}")
+PERFORMANCE_TAG = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,94}[a-z0-9])?")
+ATTENDANCE_TAG = re.compile(r"offline|online")
+CHECKOUT_PATHS = {"/tickets-buy", "/en/tickets-buy"}
 PERIODS = {"7", "30", "90", "365"}
 LOG = logging.getLogger("aelshort")
 
@@ -142,7 +146,7 @@ def approved_destination(value):
     try:
         parts = urlsplit(value)
         path = unquote(parts.path or "/", errors="strict")
-        query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=5, errors="strict")
+        query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=8, errors="strict")
     except ValueError as exc:
         raise ValueError("Проверь формат адреса назначения.") from exc
     if parts.scheme != "https" or parts.netloc.lower() != "aelita-production.ru" or parts.fragment:
@@ -151,9 +155,16 @@ def approved_destination(value):
     if (not SAFE_PATH.fullmatch(path) or "//" in path or
             any(part in PRIVATE_SEGMENTS or part in {".", ".."} for part in segments)):
         raise ValueError("Укажи адрес публичной страницы события или материала.")
-    if any(key not in ALLOWED_QUERY or len(vals) != 1 or
-           not TRACKING_TAG.fullmatch(vals[0]) for key, vals in query.items()):
-        raise ValueError("В адрес можно добавить только обычные UTM-метки.")
+    patterns = dict.fromkeys(ALLOWED_QUERY, TRACKING_TAG)
+    patterns["clckid"] = CLICKER_TAG
+    if path.rstrip("/") in CHECKOUT_PATHS:
+        patterns.update(performance=PERFORMANCE_TAG, attendance=ATTENDANCE_TAG)
+    for key, values in query.items():
+        pattern = patterns.get(key)
+        if pattern is None or len(values) != 1 or not pattern.fullmatch(values[0]):
+            raise ValueError("Проверь параметры адреса: UTM, clckid или показ и формат покупки.")
+    if "attendance" in query and "performance" not in query:
+        raise ValueError("Чтобы выбрать формат покупки, добавь параметр performance.")
     return urlunsplit(("https", "aelita-production.ru", path,
                        urlencode([(key, vals[0]) for key, vals in query.items()]), ""))
 

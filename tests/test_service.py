@@ -81,6 +81,43 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.create().status_code, 400)
         self.assertEqual(self.client.get("/check", params={"link": "https://example.test/od-tg"}).status_code, 404)
 
+    def test_live_project_and_checkout_urls_keep_their_destinations(self):
+        tags = (
+            "utm_source=partner_oderzhimost-2026-12-20&utm_medium=social"
+            "&utm_campaign=show_social&clckid=dd7a1480"
+        )
+        site = "https://aelita-production.ru"
+        checkout = "performance=oderzhimost-2026-12-20"
+        urls = {
+            "ael-test-project": f"{site}/razgovor-o-kino-oderzhimost/?{tags}",
+            "ael-test-offline": f"{site}/tickets-buy/?{checkout}&{tags}",
+            "ael-test-online": f"{site}/en/tickets-buy/?{checkout}&attendance=online&{tags}",
+        }
+        for code, destination in urls.items():
+            with self.subTest(code=code):
+                self.assertEqual(self.create(code, destination=destination).status_code, 303)
+                self.assertEqual(self.client.get(f"/check/{code}").status_code, 200)
+                hit = self.client.get(f"/{code}", headers=self.agent)
+                self.assertEqual(hit.status_code, 302)
+                self.assertEqual(hit.headers["location"], destination)
+        report = self.client.get("/admin/clicks.csv", auth=self.auth)
+        rows = list(csv.DictReader(io.StringIO(report.content.decode("utf-8-sig")), delimiter=";"))
+        self.assertEqual([row["Переходы"] for row in rows], ["1", "1", "1"])
+
+    def test_checkout_parameters_are_limited_to_supported_addresses(self):
+        site = "https://aelita-production.ru"
+        cases = [
+            "/razgovor-o-kino-oderzhimost/?performance=oderzhimost-2026-12-20",
+            "/tickets-buy/?attendance=online",
+            "/tickets-buy/?performance=oderzhimost-2026-12-20&attendance=other",
+            "/tickets-buy/?performance=oderzhimost-2026-12-20&performance=another",
+            "/tickets-buy/?performance=",
+            "/tickets-buy/?performance=oderzhimost-2026-12-20&clckid=invalid",
+        ]
+        for path in cases:
+            with self.subTest(path=path):
+                self.assertEqual(self.create(destination=site + path).status_code, 400)
+
     def test_aggregate_retention_and_competing_writes(self):
         self.assertEqual(self.create(campaign="=Тест").status_code, 303)
         config = app.state.config
