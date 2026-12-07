@@ -29,8 +29,6 @@ from starlette.staticfiles import StaticFiles
 ROOT = Path(__file__).resolve().parent
 SITE = "https://aelita-production.ru"
 SHORT_DOMAIN = "https://aelprod.ru"
-SHORT_ALIAS = "https://go.aelita-production.ru"
-PUBLIC_SHORT_ORIGINS = (SHORT_DOMAIN, SHORT_ALIAS)
 MSK = ZoneInfo("Europe/Moscow")
 RETENTION_DAYS = 365
 CHANNELS = {
@@ -58,13 +56,13 @@ def configuration():
     origin = os.getenv("AELSHORT_ORIGIN", SHORT_DOMAIN).rstrip("/")
     local = re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}", origin)
     gateway = re.fullmatch(r"https://[a-z0-9]+(?:\.[a-z0-9]+)?\.apigw\.yandexcloud\.net", origin)
-    if origin not in PUBLIC_SHORT_ORIGINS and not (local or gateway):
+    if origin != SHORT_DOMAIN and not (local or gateway):
         raise RuntimeError("AELSHORT_ORIGIN должен указывать на aelprod.ru или тестовый адрес")
     partner_hosts = frozenset(filter(None, (
         host.strip().lower() for host in os.getenv("AELSHORT_PARTNER_HOSTS", "").split(",")
     )))
     if any(not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}", host)
-           or host in {urlsplit(item).hostname for item in (*PUBLIC_SHORT_ORIGINS, origin)}
+           or host in {urlsplit(item).hostname for item in (SHORT_DOMAIN, origin)}
            or host.endswith(".apigw.yandexcloud.net") for host in partner_hosts):
         raise RuntimeError("AELSHORT_PARTNER_HOSTS должен содержать точные домены партнёров")
     token = os.environ.get("AELSHORT_ADMIN_TOKEN", "")
@@ -189,13 +187,13 @@ def checked_code(value, origin):
         return raw
     if not raw or len(raw) > 1024:
         return None
-    if any(raw.lower().startswith(urlsplit(item).netloc + "/") for item in (*PUBLIC_SHORT_ORIGINS, origin)):
+    if any(raw.lower().startswith(urlsplit(item).netloc + "/") for item in (SHORT_DOMAIN, origin)):
         raw = "https://" + raw
     try:
         parts = urlsplit(raw)
     except ValueError:
         return None
-    if f"{parts.scheme}://{parts.netloc.lower()}" not in (*PUBLIC_SHORT_ORIGINS, origin):
+    if f"{parts.scheme}://{parts.netloc.lower()}" not in (SHORT_DOMAIN, origin):
         return None
     code = parts.path.strip("/")
     return code if valid_code(code) else None
@@ -317,19 +315,11 @@ def stats(config, days):
         """, (cutoff(days),)).fetchall()
 
 
-def display_origin(request, config):
-    host = request.url.netloc.lower()
-    for origin in (*PUBLIC_SHORT_ORIGINS, config["origin"]):
-        if host == urlsplit(origin).netloc:
-            return origin
-    return config["origin"]
-
-
 def dashboard(request, error="", code=200, fields=None):
     config = request.app.state.config
     days = chosen_period(request)
     rows = stats(config, int(days))
-    origin = display_origin(request, config)
+    origin = config["origin"]
     fields = fields or {}
     channels = "".join(
         f'<option value="{key}"{" selected" if fields.get("channel") == key else ""}>{escape(label)}</option>'
@@ -361,7 +351,7 @@ def admin(request):
 
 async def checked_form(request):
     config = request.app.state.config
-    if request.headers.get("origin") not in (*PUBLIC_SHORT_ORIGINS, config["origin"]):
+    if request.headers.get("origin") != config["origin"]:
         raise PermissionError
     if request.headers.get("content-type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
         raise ValueError("Ожидалась форма кабинета.")
@@ -454,7 +444,7 @@ def csv_report(request):
         return denied
     config = request.app.state.config
     begin = cutoff(int(chosen_period(request)))
-    origin = display_origin(request, config)
+    origin = config["origin"]
     output = io.StringIO(newline="")
     writer = csv.writer(output, delimiter=";")
     writer.writerow(["Дата (МСК)", "Ссылка", "Кампания", "Канал", "Размещение", "Переходы"])
