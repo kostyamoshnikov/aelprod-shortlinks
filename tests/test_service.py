@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from starlette.testclient import TestClient
 
-from service import MSK, SHORT_ALIAS, SHORT_DOMAIN, add_click, app, database, prune
+from service import MSK, SHORT_DOMAIN, add_click, app, database, prune
 
 
 class ServiceTest(unittest.TestCase):
@@ -82,23 +82,22 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.create().status_code, 400)
         self.assertEqual(self.client.get("/check", params={"link": "https://example.test/od-tg"}).status_code, 404)
 
-    def test_external_destinations_and_shared_alias(self):
+    def test_external_destinations(self):
         destinations = {
             "event": "https://aelita.timepad.ru/event/12345/",
             "tg-post": "https://t.me/aelita_production/42",
             "vk-post": "https://vk.com/wall-123_45",
             "partner": "https://partner.example/events/demo",
         }
-        host = {"Host": "go.aelita-production.ru"}
         for code, destination in destinations.items():
             self.assertEqual(self.create(code, destination=destination).status_code, 303)
-            verify = self.client.get("/check", params={"link": f"go.aelita-production.ru/{code}"}, headers=host)
+            verify = self.client.get("/check", params={"link": f"aelprod.ru/{code}"})
             self.assertEqual(verify.status_code, 200)
             self.assertIn(destination, verify.text)
-            redirect = self.client.get(f"/{code}", headers={**self.agent, **host})
+            redirect = self.client.get(f"/{code}", headers=self.agent)
             self.assertEqual(redirect.headers["location"], destination)
         for invalid in (
-            "https://go.aelita-production.ru/event",
+            "https://aelprod.ru/event",
             "https://t.me/share?url=https://example.test/",
             "https://vk.com/away.php",
             "https://aelita.timepad.ru/account/reset",
@@ -106,13 +105,12 @@ class ServiceTest(unittest.TestCase):
             "https://user@partner.example/events/demo",
         ):
             self.assertEqual(self.create("blocked", destination=invalid).status_code, 400)
-        report = self.client.get("/admin/clicks.csv", auth=self.auth, headers=host)
-        self.assertIn(f"{SHORT_ALIAS}/tg-post", report.content.decode("utf-8-sig"))
+        report = self.client.get("/admin/clicks.csv", auth=self.auth)
+        self.assertIn(f"{SHORT_DOMAIN}/tg-post", report.content.decode("utf-8-sig"))
         pause = self.client.post("/admin/links/tg-post/state", auth=self.auth,
                                  data={"active": "0", "csrf": self.csrf},
-                                 headers={**host, "Origin": SHORT_ALIAS})
+                                 headers={"Origin": SHORT_DOMAIN})
         self.assertEqual(pause.status_code, 303)
-        self.assertEqual(self.client.get("/tg-post", headers=host).status_code, 410)
         self.assertEqual(self.client.get("/tg-post").status_code, 410)
 
     def test_aggregate_retention_and_competing_writes(self):
