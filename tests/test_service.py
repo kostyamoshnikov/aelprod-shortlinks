@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from starlette.testclient import TestClient
 
-from service import MSK, SHORT_DOMAIN, add_click, app, database, prune
+from service import MSK, SHORT_DOMAIN, add_click, app, configuration, database, initialize, prune
 
 
 class ServiceTest(unittest.TestCase):
@@ -22,6 +22,7 @@ class ServiceTest(unittest.TestCase):
             "AELSHORT_DATABASE": str(Path(private_dir) / "links.sqlite3"),
             "AELSHORT_ADMIN_TOKEN": token,
             "AELSHORT_ORIGIN": SHORT_DOMAIN,
+            "AELSHORT_SQLITE_JOURNAL_MODE": "WAL",
         }))
         self.client = self.enterContext(TestClient(app, base_url=SHORT_DOMAIN, follow_redirects=False))
         self.auth = ("team", token)
@@ -65,6 +66,18 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual({row["Канал"]: row["Переходы"] for row in rows},
                          {"Telegram": "1", "Афиша / печатный QR": "1"})
+
+    def test_amvera_keeps_links_and_clicks_when_switching_journal_mode(self):
+        self.assertEqual(self.create().status_code, 303)
+        self.assertEqual(self.client.get("/od-tg", headers=self.agent).status_code, 302)
+        with patch.dict(os.environ, {"AELSHORT_SQLITE_JOURNAL_MODE": "DELETE"}):
+            config = configuration()
+
+        initialize(config)
+        with database(config) as conn:
+            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+            self.assertEqual(conn.execute("SELECT code FROM links").fetchone()[0], "od-tg")
+            self.assertEqual(conn.execute("SELECT total FROM daily_clicks").fetchone()[0], 1)
 
     def test_access_and_destination_rules(self):
         self.assertEqual(self.client.get("/admin/").status_code, 401)

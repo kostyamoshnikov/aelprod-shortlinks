@@ -1,0 +1,13 @@
+meta:
+  environment: python
+  toolchain:
+    name: pip
+    version: '3.12'
+
+run:
+  command: >-
+    env AELSHORT_DATABASE=/data/links.sqlite3 AELSHORT_SQLITE_JOURNAL_MODE=DELETE
+    python3 -m uvicorn service:app --host 0.0.0.0 --port 8000 --workers 1
+    --no-access-log --no-proxy-headers
+  persistenceMount: /data
+  containerPort: 8000

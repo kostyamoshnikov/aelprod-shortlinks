@@ -63,9 +63,13 @@ def configuration():
     token = os.environ.get("AELSHORT_ADMIN_TOKEN", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise RuntimeError("Задайте случайный AELSHORT_ADMIN_TOKEN длиной от 32 символов")
+    journal_mode = os.environ.get("AELSHORT_SQLITE_JOURNAL_MODE", "WAL").upper()
+    if journal_mode not in {"WAL", "DELETE"}:
+        raise RuntimeError("AELSHORT_SQLITE_JOURNAL_MODE принимает WAL или DELETE")
     return {
         "db": Path(os.environ.get("AELSHORT_DATABASE", ROOT / "data" / "links.sqlite3")),
         "origin": origin,
+        "journal_mode": journal_mode,
         "auth": b"Basic " + base64.b64encode(f"team:{token}".encode()),
         "csrf": hmac.new(token.encode(), b"aelprod-admin-form-v1", hashlib.sha256).hexdigest(),
     }
@@ -88,7 +92,10 @@ def initialize(config):
     os.umask(0o077)
     config["db"].parent.mkdir(parents=True, exist_ok=True)
     with database(config) as conn:
-        conn.execute("PRAGMA journal_mode = WAL")
+        journal_mode = config["journal_mode"]
+        applied_mode = conn.execute(f"PRAGMA journal_mode = {journal_mode}").fetchone()[0]
+        if applied_mode.upper() != journal_mode:
+            raise RuntimeError(f"SQLite не применила режим журнала {journal_mode}")
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS links (
                 code TEXT PRIMARY KEY NOT NULL,
