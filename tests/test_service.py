@@ -2,6 +2,7 @@ import csv
 import io
 import os
 import re
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +12,7 @@ from unittest.mock import patch
 
 from starlette.testclient import TestClient
 
-from service import AMVERA_HOST, AMVERA_ORIGIN, MSK, SHORT_DOMAIN, add_click, app, configuration, database, initialize, prune
+from service import AMVERA_HOST, AMVERA_ORIGIN, MSK, SHORT_DOMAIN, add_click, app, configuration, database, initialize, prune, save_link, stored_destination
 
 
 class ServiceTest(unittest.TestCase):
@@ -99,8 +100,76 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(self.create(destination=invalid).status_code, 400)
         self.assertEqual(self.create("privacy").status_code, 400)
         self.assertEqual(self.create().status_code, 303)
-        self.assertEqual(self.create().status_code, 400)
+        self.assertEqual(self.create().status_code, 303)
+        self.assertEqual(self.create(campaign="Другое размещение").status_code, 400)
         self.assertEqual(self.client.get("/check", params={"link": "https://example.test/od-tg"}).status_code, 404)
+
+    def test_smart_creation_reuses_only_the_same_placement_and_encrypts_the_url(self):
+        destination = "https://t.me/some_channel?utm_source=story#details"
+        first = self.create("", destination=destination)
+        second = self.create("", destination=destination)
+        other = self.create("", destination=destination, placement="Партнёрская рассылка")
+        self.assertEqual((first.status_code, second.status_code, other.status_code), (303, 303, 303))
+        code = re.search(r"issued=([^&]+)", first.headers["location"])[1]
+        self.assertEqual(second.headers["location"], f"/admin/?issued={code}&reused=1")
+        self.assertNotEqual(other.headers["location"], first.headers["location"])
+        config = app.state.config
+        with database(config) as conn:
+            records = conn.execute("SELECT code, destination, destination_tag FROM links").fetchall()
+        self.assertEqual(len(records), 2)
+        self.assertEqual({row["destination_tag"] for row in records}, {records[0]["destination_tag"]})
+        self.assertNotEqual(records[0]["destination"], records[1]["destination"])
+        self.assertNotIn(destination.encode(), config["db"].read_bytes())
+        key_path = config["db"].with_name(config["db"].name + ".key")
+        self.assertEqual(key_path.stat().st_mode & 0o777, 0o600)
+        restarted = configuration()
+        initialize(restarted)
+        self.assertEqual(stored_destination(restarted, records[0]), destination)
+        hit = self.client.get(f"/{code}", headers=self.agent)
+        self.assertEqual(hit.headers["location"], destination)
+
+        form = {"destination": destination, "csrf": self.csrf}
+        path = "/admin/matches"
+        self.assertEqual(self.client.post(path, data=form, headers={"Origin": SHORT_DOMAIN}).status_code, 401)
+        denied = self.client.post(path, auth=self.auth, data=form, headers={"Origin": "https://example.org"})
+        self.assertEqual(denied.status_code, 403)
+        matches = self.client.post(path, auth=self.auth, data=form, headers={"Origin": SHORT_DOMAIN})
+        self.assertEqual(matches.status_code, 200)
+        self.assertEqual({row["placement"] for row in matches.json()["matches"]}, {"Анонс в Telegram", "Партнёрская рассылка"})
+
+    def test_old_record_remains_readable_and_is_reused_after_schema_update(self):
+        db = app.state.config["db"].with_name("old.sqlite3")
+        destination = "https://example.org/old?ref=legacy"
+        with sqlite3.connect(db) as conn:
+            conn.execute("""
+                CREATE TABLE links (
+                    code TEXT PRIMARY KEY, destination TEXT NOT NULL, campaign TEXT NOT NULL,
+                    channel TEXT NOT NULL, placement TEXT NOT NULL, created_at TEXT NOT NULL,
+                    active INTEGER NOT NULL
+                )
+            """)
+            conn.execute("INSERT INTO links VALUES (?, ?, 'Тест', 'site', 'Анонс', '2026-12-08', 1)", ("old", destination))
+        config = {**configuration(), "db": db}
+        initialize(config)
+        with database(config) as conn:
+            row = conn.execute("SELECT * FROM links WHERE code = 'old'").fetchone()
+        self.assertIsNone(row["destination_tag"])
+        self.assertEqual(stored_destination(config, row), destination)
+        fields = {"destination": destination, "campaign": "Тест", "channel": "site", "placement": "Анонс"}
+        self.assertEqual(save_link(config, fields), ("old", True))
+
+    def test_parallel_issuance_reuses_one_code_and_missing_key_is_reported(self):
+        config = app.state.config
+        fields = {"destination": "https://vk.com/club1", "campaign": "Повтор", "channel": "vk", "placement": "Пост"}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda _: save_link(config, fields), range(18)))
+        self.assertEqual(len({code for code, _ in results}), 1)
+        self.assertEqual(sum(not reused for _, reused in results), 1)
+        key_path = config["db"].with_name(config["db"].name + ".key")
+        key_path.unlink()
+        with self.assertRaisesRegex(RuntimeError, "Отсутствует ключ"):
+            initialize(configuration())
+        self.assertFalse(key_path.exists())
 
     def test_public_external_destinations_keep_query_and_fragment(self):
         urls = {

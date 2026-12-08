@@ -6,6 +6,7 @@ const canvas = document.querySelector("#qr-canvas");
 const qrDownload = document.querySelector("#qr-download");
 const qrUrl = document.querySelector("#qr-url");
 const destinationField = document.querySelector('.issue-form input[name="destination"]');
+const knownLinks = document.querySelector("#known-links");
 
 try {
   const pendingDestination = sessionStorage.getItem("aelprod:pending-destination");
@@ -15,6 +16,51 @@ try {
   }
 } catch {
   // The address can still be pasted directly into the form.
+}
+
+async function showKnownLinks() {
+  const address = destinationField.value.trim();
+  knownLinks.hidden = true;
+  if (!address || !destinationField.checkValidity()) return;
+
+  const csrf = destinationField.form.elements.namedItem("csrf").value;
+  try {
+    const response = await fetch("/admin/matches", {
+      method: "POST",
+      body: new URLSearchParams({destination: address, csrf}),
+      cache: "no-store",
+    });
+    if (!response.ok) return;
+    const { matches } = await response.json();
+    if (destinationField.value.trim() !== address) return;
+    knownLinks.replaceChildren();
+    if (matches.length) {
+      const heading = document.createElement("strong");
+      heading.textContent = "Уже выпущенные ссылки";
+      const list = document.createElement("ul");
+      for (const match of matches) {
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = `/check/${encodeURIComponent(match.code)}`;
+        link.textContent = match.code;
+        const status = match.active ? "" : " · Отключена";
+        item.append(link, ` · ${match.campaign} · ${match.channel} · ${match.placement}${status}`);
+        list.append(item);
+      }
+      knownLinks.append(heading, list);
+    } else {
+      knownLinks.textContent = "Для этого адреса пока нет коротких ссылок.";
+    }
+    knownLinks.hidden = false;
+  } catch {
+    // The issue form still checks for an existing link on submission.
+  }
+}
+
+if (destinationField && knownLinks) {
+  destinationField.addEventListener("input", () => { knownLinks.hidden = true; });
+  destinationField.addEventListener("change", showKnownLinks);
+  showKnownLinks();
 }
 
 document.querySelectorAll(".copy").forEach((button) => {

@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import sqlite3
+import tempfile
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from html import escape
@@ -18,11 +19,12 @@ from string import Template
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
+from cryptography.fernet import Fernet, InvalidToken
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -94,6 +96,52 @@ def cutoff(days):
     return (datetime.now(MSK).date() - timedelta(days=days - 1)).isoformat()
 
 
+def data_key(path, required):
+    configured_key = os.environ.get("AELSHORT_DATA_KEY")
+    if configured_key is not None:
+        try:
+            key = base64.b64decode(configured_key, altchars=b"-_", validate=True)
+        except ValueError as exc:
+            raise RuntimeError("Некорректный формат AELSHORT_DATA_KEY") from exc
+    else:
+        try:
+            key = path.read_bytes()
+        except FileNotFoundError:
+            if required:
+                raise RuntimeError("Отсутствует ключ зашифрованных ссылок")
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".url-key-", delete=False) as pending:
+                tmp_path = Path(pending.name)
+                try:
+                    pending.write(secrets.token_bytes(32))
+                    pending.flush()
+                    os.fsync(pending.fileno())
+                    try:
+                        os.link(tmp_path, path)
+                    except FileExistsError:
+                        pass
+                finally:
+                    tmp_path.unlink()
+            key = path.read_bytes()
+    if len(key) != 32:
+        raise RuntimeError("Ключ шифрования ссылок должен содержать 32 байта")
+    return key
+
+
+def destination_tag(config, destination):
+    return hmac.digest(config["destination_index_key"], destination.encode("utf-8"), "sha256").hex()
+
+
+def stored_destination(config, row):
+    if row["destination_tag"] is None:
+        return row["destination"]
+    code, separator, destination = config["destination_cipher"].decrypt(
+        row["destination"].encode("ascii")
+    ).decode("utf-8").partition("\0")
+    if not separator or code != row["code"]:
+        raise InvalidToken
+    return destination
+
+
 def initialize(config):
     os.umask(0o077)
     config["db"].parent.mkdir(parents=True, exist_ok=True)
@@ -106,6 +154,7 @@ def initialize(config):
             CREATE TABLE IF NOT EXISTS links (
                 code TEXT PRIMARY KEY NOT NULL,
                 destination TEXT NOT NULL,
+                destination_tag TEXT,
                 campaign TEXT NOT NULL,
                 channel TEXT NOT NULL,
                 placement TEXT NOT NULL,
@@ -119,6 +168,24 @@ def initialize(config):
                 PRIMARY KEY (code, day)
             );
         """)
+        conn.execute("BEGIN IMMEDIATE")
+        if "destination_tag" not in {col["name"] for col in conn.execute("PRAGMA table_info(links)")}:
+            conn.execute("ALTER TABLE links ADD COLUMN destination_tag TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS links_destination_tag ON links(destination_tag)")
+        conn.execute("CREATE INDEX IF NOT EXISTS links_legacy_destination ON links(destination) WHERE destination_tag IS NULL")
+        sealed = conn.execute("SELECT code, destination, destination_tag FROM links WHERE destination_tag IS NOT NULL LIMIT 1").fetchone()
+        key_path = config["db"].with_name(config["db"].name + ".key")
+        key = data_key(key_path, required=sealed is not None)
+        cipher_key = hmac.digest(key, b"aelprod/fernet/v1", "sha256")
+        config["destination_cipher"] = Fernet(base64.urlsafe_b64encode(cipher_key))
+        config["destination_index_key"] = hmac.digest(key, b"aelprod/destination-index/v1", "sha256")
+        if sealed is not None:
+            try:
+                plaintext = stored_destination(config, sealed)
+            except (InvalidToken, ValueError) as exc:
+                raise RuntimeError("Ключ шифрования не подходит к существующей базе ссылок") from exc
+            if not hmac.compare_digest(sealed["destination_tag"], destination_tag(config, plaintext)):
+                raise RuntimeError("Ключ индекса не подходит к существующей базе ссылок")
     prune(config)
 
 
@@ -313,7 +380,10 @@ def verify(request):
         return page("Ссылка отключена", render("result", status="Выпущена Аэлитой",
                     title="Ссылка отключена", detail="Команда Аэлиты остановила переход по этой ссылке.",
                     target="", action=""), 410)
-    destination = escape(approved_destination(row["destination"]))
+    try:
+        destination = escape(approved_destination(stored_destination(config, row)))
+    except (InvalidToken, ValueError):
+        return PlainTextResponse("Переход временно недоступен.", status_code=503)
     detail = render("result", status="Выпущена Аэлитой", title="Официальная ссылка",
                     detail="Перед переходом можно сверить адрес назначения.",
                     target=f'<p class="target">{destination}</p>',
@@ -328,8 +398,8 @@ def redirect(request):
     if row is None or not row["active"]:
         return verify(request)
     try:
-        destination = approved_destination(row["destination"])
-    except ValueError:
+        destination = approved_destination(stored_destination(config, row))
+    except (InvalidToken, ValueError):
         return PlainTextResponse("Переход временно недоступен.", status_code=503)
     if click_counts(request):
         add_click(config, code)
@@ -383,9 +453,20 @@ def dashboard(request, error="", code=200, fields=None):
                            toggle="Отключить" if row["active"] else "Включить",
                            next_state=int(not row["active"]), csrf=config["csrf"]) for row in rows)
     failure = f'<p class="form-error" role="alert">{escape(error)}</p>' if error else ""
+    issued_code = request.query_params.get("issued", "")
+    issued = lookup(config, issued_code) if valid_code(issued_code) else None
+    summary = ""
+    if issued is not None:
+        label_text = "Найдена готовая ссылка" if request.query_params.get("reused") == "1" else "Ссылка выпущена"
+        short_url = escape(f"{origin}/{issued_code}")
+        state = " <span class=\"muted\">Ссылка отключена</span>" if not issued["active"] else ""
+        summary = (f'<p role="status"><strong>{label_text}.</strong> '
+                   f'<a href="/check/{issued_code}">{short_url}</a>{state}</p>'
+                   f'<button class="secondary copy" type="button" data-url="{short_url}">Копировать</button>')
     body = render("admin", channels=channels, table=table, periods=periods, days=days,
                   csrf=config["csrf"], clicks=sum(row["clicks"] for row in rows), count=len(rows),
-                  error=failure, empty='<p class="empty">Выпусти первую ссылку для конкретного размещения.</p>' if not rows else "",
+                  error=failure, issued=summary,
+                  empty='<p class="empty">Выпусти первую ссылку для конкретного размещения.</p>' if not rows else "",
                   **{field: escape(fields.get(field, "")) for field in ("destination", "campaign", "placement", "code")})
     return page("Кабинет команды", body, code, scripts='<script defer src="/assets/qrcode.js"></script><script defer src="/assets/admin.js"></script>')
 
@@ -431,18 +512,56 @@ def save_link(config, fields):
     channel = fields.get("channel", "")
     if channel not in CHANNELS:
         raise ValueError("Выбери канал размещения.")
-    for _ in range(5):
-        new_code = code or secrets.token_hex(4)
-        with database(config) as conn:
+    tag = destination_tag(config, destination)
+    with database(config) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        same_placement = conn.execute("""
+            SELECT code FROM links
+            WHERE (destination_tag = ? OR (destination_tag IS NULL AND destination = ?))
+              AND campaign = ? AND channel = ? AND placement = ?
+              AND (? = '' OR code = ?)
+            ORDER BY active DESC, created_at, code LIMIT 1
+        """, (tag, destination, campaign, channel, placement, code, code)).fetchone()
+        if same_placement is not None:
+            return same_placement["code"], True
+
+        for _ in range(5):
+            new_code = code or secrets.token_hex(6)
+            ciphertext = config["destination_cipher"].encrypt(f"{new_code}\0{destination}".encode("utf-8")).decode("ascii")
             result = conn.execute("""
-                INSERT INTO links (code, destination, campaign, channel, placement, created_at)
-                VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO NOTHING
-            """, (new_code, destination, campaign, channel, placement, datetime.now(timezone.utc).isoformat()))
+                INSERT INTO links (code, destination, destination_tag, campaign, channel, placement, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO NOTHING
+            """, (new_code, ciphertext, tag, campaign, channel, placement, datetime.now(timezone.utc).isoformat()))
             if result.rowcount:
-                return
-        if code:
-            break
+                return new_code, False
+            if code:
+                break
     raise ValueError("Этот код занят. Укажи другой код.")
+
+
+def known_links(config, value):
+    destination = approved_destination(value.strip())
+    with database(config) as conn:
+        rows = conn.execute("""
+            SELECT code, active, campaign, channel, placement FROM links
+            WHERE destination_tag = ? OR (destination_tag IS NULL AND destination = ?)
+            ORDER BY active DESC, created_at DESC, code LIMIT 10
+        """, (destination_tag(config, destination), destination)).fetchall()
+    return [{**dict(row), "channel": CHANNELS[row["channel"]]} for row in rows]
+
+
+async def admin_matches(request):
+    denied = authorize(request)
+    if denied is not None:
+        return denied
+    try:
+        fields = await checked_form(request)
+        matches = await run_in_threadpool(known_links, request.app.state.config, fields.get("destination", ""))
+    except PermissionError:
+        return JSONResponse({"error": "Открой кабинет и повтори действие с его страницы."}, status_code=403)
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+    return JSONResponse({"matches": matches})
 
 
 def set_state(config, code, active):
@@ -460,7 +579,8 @@ async def admin_change(request):
         config = request.app.state.config
         code = request.path_params.get("code")
         if code is None:
-            await run_in_threadpool(save_link, config, fields)
+            issued_code, reused = await run_in_threadpool(save_link, config, fields)
+            return RedirectResponse(f"/admin/?issued={issued_code}&reused={int(reused)}", status_code=303)
         else:
             new_state = fields.get("active")
             if not valid_code(code) or new_state not in ("0", "1"):
@@ -532,6 +652,7 @@ app = Starlette(
         Route("/check/{code}", verify),
         Route("/admin", lambda request: RedirectResponse("/admin/")),
         Route("/admin/", admin),
+        Route("/admin/matches", admin_matches, methods=["POST"]),
         Route("/admin/links", admin_change, methods=["POST"]),
         Route("/admin/links/{code}/state", admin_change, methods=["POST"]),
         Route("/admin/clicks.csv", csv_report),
