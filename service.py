@@ -31,6 +31,7 @@ from starlette.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parent
 SITE = "https://aelita-production.ru"
+AELITA_HOST = urlsplit(SITE).hostname
 SHORT_DOMAIN = "https://aelprod.ru"
 AMVERA_HOST = "aelprod-aelita-production.msk1.amvera.tech"
 AMVERA_ORIGIN = f"https://{AMVERA_HOST}"
@@ -44,6 +45,10 @@ CHANNELS = {
     "partner": "Партнёр",
     "site": "Сайт",
     "other": "Другое",
+}
+LINK_KINDS = {
+    "aelita": "Ссылка Аэлиты · статистика для команды",
+    "external": "Внешняя ссылка · открытая статистика",
 }
 CODE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -158,6 +163,7 @@ def initialize(config):
                 campaign TEXT NOT NULL,
                 channel TEXT NOT NULL,
                 placement TEXT NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'aelita' CHECK (kind IN ('aelita', 'external')),
                 created_at TEXT NOT NULL,
                 active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
             );
@@ -169,8 +175,12 @@ def initialize(config):
             );
         """)
         conn.execute("BEGIN IMMEDIATE")
-        if "destination_tag" not in {col["name"] for col in conn.execute("PRAGMA table_info(links)")}:
+        columns = {col["name"] for col in conn.execute("PRAGMA table_info(links)")}
+        if "destination_tag" not in columns:
             conn.execute("ALTER TABLE links ADD COLUMN destination_tag TEXT")
+        if "kind" not in columns:
+            conn.execute("ALTER TABLE links ADD COLUMN kind TEXT NOT NULL DEFAULT 'aelita' "
+                         "CHECK (kind IN ('aelita', 'external'))")
         conn.execute("CREATE INDEX IF NOT EXISTS links_destination_tag ON links(destination_tag)")
         conn.execute("CREATE INDEX IF NOT EXISTS links_legacy_destination ON links(destination) WHERE destination_tag IS NULL")
         sealed = conn.execute("SELECT code, destination, destination_tag FROM links WHERE destination_tag IS NOT NULL LIMIT 1").fetchone()
@@ -249,7 +259,7 @@ def approved_destination(value):
             raise ValueError("Укажи адрес с публичным доменным именем.")
         if ascii_host in {urlsplit(SHORT_DOMAIN).hostname, AMVERA_HOST}:
             raise ValueError("Вставь исходный адрес вместо уже сокращённой ссылки Аэлиты.")
-        if ascii_host == "aelita-production.ru":
+        if ascii_host == AELITA_HOST:
             return aelita_destination(parts)
         authority = ascii_host
     else:
@@ -377,19 +387,23 @@ def verify(request):
         return page("Ссылка не найдена", render("result", status="Проверка ссылки",
                     title="Ссылка не найдена", detail="Проверьте адрес из афиши или сообщения.",
                     target="", action=""), 404)
+    is_external = row["kind"] == "external"
+    status = "Внешняя ссылка" if is_external else "Выпущена Аэлитой"
     if not row["active"]:
-        return page("Ссылка отключена", render("result", status="Выпущена Аэлитой",
+        return page("Ссылка отключена", render("result", status=status,
                     title="Ссылка отключена", detail="Команда Аэлиты остановила переход по этой ссылке.",
-                    target="", action=""), 410)
+                    target="", action=f'<a href="/check/{code}/stats">Статистика</a>'), 410)
     try:
         destination = escape(approved_destination(stored_destination(config, row)))
     except (InvalidToken, ValueError):
         return PlainTextResponse("Переход временно недоступен.", status_code=503)
-    detail = render("result", status="Выпущена Аэлитой", title="Официальная ссылка",
+    title = "Внешняя короткая ссылка" if is_external else "Официальная ссылка"
+    detail = render("result", status=status, title=title,
                     detail="Перед переходом можно сверить адрес назначения.",
                     target=f'<p class="target">{destination}</p>',
-                    action=f'<a class="button" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>')
-    return page("Официальная ссылка", detail)
+                    action=(f'<a class="button" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
+                            f'<a href="/check/{code}/stats">Статистика</a>'))
+    return page(title, detail)
 
 
 def redirect(request):
@@ -420,6 +434,38 @@ def chosen_period(request):
     return value if value in PERIODS else "30"
 
 
+def period_options(days):
+    return "".join(
+        f'<option value="{value}"{" selected" if value == days else ""}>{value} дн.</option>'
+        for value in sorted(PERIODS, key=int)
+    )
+
+
+def link_stats(request):
+    code = request.path_params["code"]
+    if not valid_code(code):
+        return PlainTextResponse("Ссылка не найдена.", status_code=404)
+
+    denied = authorize(request)
+    days = chosen_period(request)
+    with database(request.app.state.config) as conn:
+        row = conn.execute("""
+            SELECT kind, CASE WHEN kind = 'external' OR ? THEN (
+                SELECT COALESCE(SUM(total), 0) FROM daily_clicks
+                WHERE code = links.code AND day >= ?
+            ) END AS clicks
+            FROM links WHERE code = ?
+        """, (int(denied is None), cutoff(int(days)), code)).fetchone()
+    if row is None:
+        return PlainTextResponse("Ссылка не найдена.", status_code=404)
+    if denied is not None and row["kind"] != "external":
+        return denied
+
+    short = escape(f'{urlsplit(request_origin(request)).netloc}/{code}')
+    return page("Статистика переходов", render("link-stats", code=code, short=short,
+                days=days, periods=period_options(days), clicks=row["clicks"]))
+
+
 def stats(config, days):
     with database(config) as conn:
         return conn.execute("""
@@ -442,14 +488,17 @@ def dashboard(request, error="", code=200, fields=None):
         f'<option value="{key}"{" selected" if fields.get("channel") == key else ""}>{escape(label)}</option>'
         for key, label in CHANNELS.items()
     )
-    periods = "".join(
-        f'<option value="{value}"{" selected" if value == days else ""}>{value} дн.</option>'
-        for value in sorted(PERIODS, key=int)
+    kinds = "".join(
+        f'<option value="{kind}"{" selected" if fields.get("kind", "aelita") == kind else ""}>{title}</option>'
+        for kind, title in LINK_KINDS.items()
     )
     table = "".join(render("row", code=row["code"], url=escape(f'{origin}/{row["code"]}'),
                            short=escape(f'{host}/{row["code"]}'),
                            campaign=escape(row["campaign"]), placement=escape(row["placement"]),
-                           channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"],
+                           channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"], days=days,
+                           stats_access="Открыта" if row["kind"] == "external" else "Для команды",
+                           scope_action="Отметить как ссылку Аэлиты" if row["kind"] == "external" else "Отметить как внешнюю",
+                           next_kind="aelita" if row["kind"] == "external" else "external",
                            state="Работает" if row["active"] else "Отключена",
                            toggle="Отключить" if row["active"] else "Включить",
                            next_state=int(not row["active"]), csrf=config["csrf"]) for row in rows)
@@ -464,7 +513,7 @@ def dashboard(request, error="", code=200, fields=None):
         summary = (f'<p role="status"><strong>{label_text}.</strong> '
                    f'<a href="/check/{issued_code}">{short_url}</a>{state}</p>'
                    f'<button class="secondary copy" type="button" data-url="{short_url}">Копировать</button>')
-    body = render("admin", channels=channels, table=table, periods=periods, days=days,
+    body = render("admin", channels=channels, table=table, periods=period_options(days), days=days, kinds=kinds,
                   csrf=config["csrf"], clicks=sum(row["clicks"] for row in rows), count=len(rows),
                   error=failure, issued=summary,
                   empty='<p class="empty">Выпусти первую ссылку для конкретного размещения.</p>' if not rows else "",
@@ -503,8 +552,19 @@ def label(value, field):
     return result
 
 
+def checked_link_kind(kind, destination):
+    if kind not in LINK_KINDS:
+        raise ValueError("Выбери тип ссылки.")
+    if kind == "external":
+        hostname = urlsplit(destination).hostname
+        if hostname == AELITA_HOST or hostname.endswith(f".{AELITA_HOST}"):
+            raise ValueError("Статистика ссылок на сайт Аэлиты доступна команде.")
+    return kind
+
+
 def save_link(config, fields):
     destination = approved_destination(fields.get("destination", "").strip())
+    kind = checked_link_kind(fields.get("kind", "aelita"), destination)
     code = fields.get("code", "").strip()
     if code and not valid_code(code):
         raise ValueError("Для кода используй строчные латинские буквы, цифры и дефис.")
@@ -519,10 +579,10 @@ def save_link(config, fields):
         same_placement = conn.execute("""
             SELECT code FROM links
             WHERE (destination_tag = ? OR (destination_tag IS NULL AND destination = ?))
-              AND campaign = ? AND channel = ? AND placement = ?
+              AND campaign = ? AND channel = ? AND placement = ? AND kind = ?
               AND (? = '' OR code = ?)
             ORDER BY active DESC, created_at, code LIMIT 1
-        """, (tag, destination, campaign, channel, placement, code, code)).fetchone()
+        """, (tag, destination, campaign, channel, placement, kind, code, code)).fetchone()
         if same_placement is not None:
             return same_placement["code"], True
 
@@ -530,9 +590,9 @@ def save_link(config, fields):
             new_code = code or secrets.token_hex(6)
             ciphertext = config["destination_cipher"].encrypt(f"{new_code}\0{destination}".encode("utf-8")).decode("ascii")
             result = conn.execute("""
-                INSERT INTO links (code, destination, destination_tag, campaign, channel, placement, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO NOTHING
-            """, (new_code, ciphertext, tag, campaign, channel, placement, datetime.now(timezone.utc).isoformat()))
+                INSERT INTO links (code, destination, destination_tag, campaign, channel, placement, kind, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO NOTHING
+            """, (new_code, ciphertext, tag, campaign, channel, placement, kind, datetime.now(timezone.utc).isoformat()))
             if result.rowcount:
                 return new_code, False
             if code:
@@ -544,7 +604,7 @@ def known_links(config, value):
     destination = approved_destination(value.strip())
     with database(config) as conn:
         rows = conn.execute("""
-            SELECT code, active, campaign, channel, placement FROM links
+            SELECT code, active, campaign, channel, placement, kind FROM links
             WHERE destination_tag = ? OR (destination_tag IS NULL AND destination = ?)
             ORDER BY active DESC, created_at DESC, code LIMIT 10
         """, (destination_tag(config, destination), destination)).fetchall()
@@ -568,6 +628,42 @@ async def admin_matches(request):
 def set_state(config, code, active):
     with database(config) as conn:
         return conn.execute("UPDATE links SET active = ? WHERE code = ?", (int(active), code)).rowcount
+
+
+def set_link_kind(config, code, kind):
+    with database(config) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM links WHERE code = ?", (code,)).fetchone()
+        if row is None:
+            return False
+        destination = ""
+        if kind == "external":
+            try:
+                destination = approved_destination(stored_destination(config, row))
+            except (InvalidToken, ValueError) as error:
+                raise ValueError("Адрес назначения временно недоступен.") from error
+        checked_link_kind(kind, destination)
+        conn.execute("UPDATE links SET kind = ? WHERE code = ?", (kind, code))
+        return True
+
+
+async def admin_link_kind(request):
+    denied = authorize(request)
+    if denied is not None:
+        return denied
+    code = request.path_params["code"]
+    if not valid_code(code):
+        return PlainTextResponse("Неверный код ссылки.", status_code=400)
+    try:
+        fields = await checked_form(request)
+        changed = await run_in_threadpool(set_link_kind, request.app.state.config, code, fields.get("kind", ""))
+    except PermissionError:
+        return PlainTextResponse("Открой кабинет и повтори действие с его страницы.", status_code=403)
+    except ValueError as error:
+        return await run_in_threadpool(dashboard, request, str(error), 400)
+    if not changed:
+        return PlainTextResponse("Ссылка не найдена.", status_code=404)
+    return RedirectResponse(f"/admin/?days={chosen_period(request)}", status_code=303)
 
 
 async def admin_change(request):
@@ -651,11 +747,13 @@ app = Starlette(
         Route("/privacy", privacy),
         Route("/check", verify),
         Route("/check/{code}", verify),
+        Route("/check/{code}/stats", link_stats),
         Route("/admin", lambda request: RedirectResponse("/admin/")),
         Route("/admin/", admin),
         Route("/admin/matches", admin_matches, methods=["POST"]),
         Route("/admin/links", admin_change, methods=["POST"]),
         Route("/admin/links/{code}/state", admin_change, methods=["POST"]),
+        Route("/admin/links/{code}/kind", admin_link_kind, methods=["POST"]),
         Route("/admin/clicks.csv", csv_report),
         Route("/healthz", health),
         Mount("/assets", StaticFiles(directory=ROOT / "assets")),

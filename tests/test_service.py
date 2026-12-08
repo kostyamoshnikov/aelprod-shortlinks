@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -104,6 +104,70 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.create(campaign="Другое размещение").status_code, 400)
         self.assertEqual(self.client.get("/check", params={"link": "https://example.test/od-tg"}).status_code, 404)
 
+    def test_link_stats_are_public_only_for_external_links(self):
+        destination = "https://vk.com/video-1_2"
+        self.assertEqual(self.create("team-vk", destination=destination).status_code, 303)
+        external = self.create("", destination=destination, kind="external")
+        self.assertEqual(external.status_code, 303)
+        external_code = re.search(r"issued=([^&]+)", external.headers["location"])[1]
+        self.assertNotEqual(external_code, "team-vk")
+        repeated = self.create("", destination=destination, kind="external")
+        self.assertEqual(repeated.headers["location"], f"/admin/?issued={external_code}&reused=1")
+        for code in (external_code, "team-vk"):
+            self.assertEqual(self.client.get(f"/{code}", headers=self.agent).status_code, 302)
+
+        past = (datetime.now(MSK).date() - timedelta(days=14)).isoformat()
+        with database(app.state.config) as conn:
+            conn.execute("INSERT INTO daily_clicks VALUES (?, ?, 4)", (external_code, past))
+        public_path = f"/check/{external_code}/stats"
+        public = self.client.get(public_path)
+        self.assertEqual(public.status_code, 200)
+        self.assertEqual(public.headers["cache-control"], "no-store")
+        self.assertIn('<strong class="numeric">5</strong>', public.text)
+        self.assertNotIn("Анонс в Telegram", public.text)
+        self.assertNotIn("Одержимость", public.text)
+        self.assertIn('<strong class="numeric">1</strong>', self.client.get(f"{public_path}?days=7").text)
+        checked = self.client.get(f"/check/{external_code}")
+        self.assertIn("Внешняя короткая ссылка", checked.text)
+        self.assertIn(f'href="{public_path}"', checked.text)
+
+        private_path = "/check/team-vk/stats"
+        failed = self.client.get(private_path)
+        self.assertEqual(failed.status_code, 401)
+        self.assertIn("Basic", failed.headers["www-authenticate"])
+        self.assertEqual(self.client.get(private_path, auth=("team", "wrong")).status_code, 401)
+        private = self.client.get(private_path, auth=self.auth)
+        self.assertEqual(private.status_code, 200)
+        self.assertIn('<strong class="numeric">1</strong>', private.text)
+        self.assertEqual(self.client.get("/check/unknown/stats").status_code, 404)
+
+    def test_team_changes_link_kind_and_preserves_click_history(self):
+        destination = "https://example.org/guest"
+        self.assertEqual(self.create("guest", destination=destination).status_code, 303)
+        self.assertEqual(self.client.get("/guest", headers=self.agent).status_code, 302)
+        path = "/admin/links/guest/kind"
+        headers = {"Origin": SHORT_DOMAIN}
+        fields = {"kind": "external", "csrf": self.csrf}
+        self.assertEqual(self.client.post(path, data=fields, headers=headers).status_code, 401)
+        invalid = self.client.post(path, auth=self.auth, data={**fields, "csrf": "invalid"}, headers=headers)
+        self.assertEqual(invalid.status_code, 403)
+        self.assertEqual(self.client.post(path, auth=self.auth, data=fields, headers=headers).status_code, 303)
+        stats_path = "/check/guest/stats"
+        self.assertIn('<strong class="numeric">1</strong>', self.client.get(stats_path).text)
+        private = self.client.post(path, auth=self.auth, data={**fields, "kind": "aelita"}, headers=headers)
+        self.assertEqual(private.status_code, 303)
+        self.assertEqual(self.client.get(stats_path).status_code, 401)
+        self.assertIn('<strong class="numeric">1</strong>', self.client.get(stats_path, auth=self.auth).text)
+
+        for domain, code in (("aelita-production.ru", "brand"), ("tickets.aelita-production.ru", "brand-tickets")):
+            with self.subTest(domain=domain):
+                site = f"https://{domain}/"
+                self.assertEqual(self.create(code, destination=site, kind="external").status_code, 400)
+                self.assertEqual(self.create(code, destination=site).status_code, 303)
+                block = self.client.post(f"/admin/links/{code}/kind", auth=self.auth, data=fields, headers=headers)
+                self.assertEqual(block.status_code, 400)
+                self.assertEqual(self.client.get(f"/check/{code}/stats").status_code, 401)
+
     def test_smart_creation_reuses_only_the_same_placement_and_encrypts_the_url(self):
         destination = "https://t.me/some_channel?utm_source=story#details"
         first = self.create("", destination=destination)
@@ -154,6 +218,7 @@ class ServiceTest(unittest.TestCase):
         with database(config) as conn:
             row = conn.execute("SELECT * FROM links WHERE code = 'old'").fetchone()
         self.assertIsNone(row["destination_tag"])
+        self.assertEqual(row["kind"], "aelita")
         self.assertEqual(stored_destination(config, row), destination)
         fields = {"destination": destination, "campaign": "Тест", "channel": "site", "placement": "Анонс"}
         self.assertEqual(save_link(config, fields), ("old", True))

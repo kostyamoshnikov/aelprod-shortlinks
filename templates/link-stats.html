@@ -1,0 +1,15 @@
+<section class="shell narrow">
+  <div class="result">
+    <p class="domain">$short</p>
+    <h1>Статистика переходов</h1>
+    <p class="intro"><strong class="numeric">$clicks</strong> переходов за $days дн.</p>
+    <form class="period" method="get" action="/check/$code/stats">
+      <label for="days">Период</label>
+      <select id="days" name="days">$periods</select>
+      <button type="submit" class="secondary">Показать</button>
+    </form>
+    <div class="result-actions">
+      <a href="/check/$code">Проверить ссылку</a>
+    </div>
+  </div>
+</section>

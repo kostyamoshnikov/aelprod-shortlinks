@@ -56,7 +56,8 @@ async function showKnownLinks() {
         link.href = `/check/${encodeURIComponent(match.code)}`;
         link.textContent = match.code;
         const status = match.active ? "" : " · Отключена";
-        item.append(link, ` · ${match.campaign} · ${match.channel} · ${match.placement}${status}`);
+        const access = match.kind === "external" ? "Открытая статистика" : "Статистика для команды";
+        item.append(link, ` · ${match.campaign} · ${match.channel} · ${match.placement} · ${access}${status}`);
         if (match.active) {
           const button = document.createElement("button");
           button.type = "button";
