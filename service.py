@@ -12,6 +12,7 @@ import sqlite3
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from html import escape
+from ipaddress import ip_address
 from pathlib import Path
 from string import Template
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
@@ -41,6 +42,9 @@ CHANNELS = {
     "other": "Другое",
 }
 CODE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
+DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+NUMERIC_HOST_LABEL = re.compile(r"(?:[0-9]+|0x[0-9a-f]*)")
+LOCAL_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home.arpa")
 RESERVED = {"admin", "api", "assets", "check", "healthz", "privacy", "robots", "support"}
 BOT = re.compile(r"bot\b|crawler|spider|slack-imgproxy|facebookexternalhit|"
                  r"preview|headlesschrome|curl/|wget/|python-requests|python-httpx", re.I)
@@ -148,16 +152,61 @@ def valid_code(code):
 
 
 def approved_destination(value):
-    if not value or len(value) > 1600 or any(ord(char) <= 32 or ord(char) == 127 for char in value):
-        raise ValueError("Укажи полный HTTPS-адрес публичной страницы Аэлиты.")
+    if not value or len(value) > 1600 or "\\" in value or any(
+        char.isspace() or ord(char) < 32 or 127 <= ord(char) <= 159 for char in value
+    ):
+        raise ValueError("Укажи полный публичный адрес с http:// или https://.")
     try:
         parts = urlsplit(value)
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("Проверь формат адреса назначения.") from exc
+    if parts.scheme not in {"http", "https"} or not host or "@" in parts.netloc or port == 0:
+        raise ValueError("Укажи публичный HTTP- или HTTPS-адрес без логина и пароля.")
+
+    try:
+        address = ip_address(host)
+    except ValueError:
+        try:
+            ascii_host = host.encode("idna").decode("ascii").lower().removesuffix(".")
+        except UnicodeError as exc:
+            raise ValueError("Проверь доменное имя адреса назначения.") from exc
+        labels = ascii_host.split(".")
+        if ("[" in parts.netloc or "]" in parts.netloc or len(labels) < 2 or
+                len(ascii_host) > 253 or ascii_host.endswith(LOCAL_SUFFIXES) or
+                not all(DNS_LABEL.fullmatch(label) for label in labels) or
+                NUMERIC_HOST_LABEL.fullmatch(labels[-1])):
+            raise ValueError("Укажи адрес с публичным доменным именем.")
+        if ascii_host == urlsplit(SHORT_DOMAIN).hostname:
+            raise ValueError("Вставь исходный адрес вместо уже сокращённой ссылки Аэлиты.")
+        if ascii_host == "aelita-production.ru":
+            return aelita_destination(parts)
+        authority = ascii_host
+    else:
+        if "%" in host or not address.is_global or address.is_multicast:
+            raise ValueError("Укажи публичный IP-адрес назначения.")
+        if address.version == 6:
+            expected = f"[{host}]"
+            if parts.netloc.lower() != expected and not parts.netloc.lower().startswith(f"{expected}:"):
+                raise ValueError("Проверь формат IPv6-адреса назначения.")
+            authority = f"[{address}]"
+        else:
+            authority = str(address)
+
+    if port is not None:
+        authority += f":{port}"
+    return urlunsplit((parts.scheme, authority, parts.path, parts.query, parts.fragment))
+
+
+def aelita_destination(parts):
+    if parts.scheme != "https" or parts.netloc.lower().removesuffix(".") != "aelita-production.ru" or parts.fragment:
+        raise ValueError("Для сайта Аэлиты укажи HTTPS-адрес публичной страницы без фрагмента.")
+    try:
         path = unquote(parts.path or "/", errors="strict")
         query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=8, errors="strict")
     except ValueError as exc:
         raise ValueError("Проверь формат адреса назначения.") from exc
-    if parts.scheme != "https" or parts.netloc.lower() != "aelita-production.ru" or parts.fragment:
-        raise ValueError("Адрес должен вести на https://aelita-production.ru без фрагмента.")
     segments = path.strip("/").lower().split("/")
     if (not SAFE_PATH.fullmatch(path) or "//" in path or
             any(part in PRIVATE_SEGMENTS or part in {".", ".."} for part in segments)):
@@ -257,7 +306,7 @@ def verify(request):
     detail = render("result", status="Выпущена Аэлитой", title="Официальная ссылка",
                     detail="Перед переходом можно сверить адрес назначения.",
                     target=f'<p class="target">{destination}</p>',
-                    action=f'<a class="button" href="/{code}">Перейти на сайт Аэлиты <span aria-hidden="true">→</span></a>')
+                    action=f'<a class="button" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>')
     return page("Официальная ссылка", detail)
 
 

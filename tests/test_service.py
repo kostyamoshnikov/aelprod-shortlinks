@@ -86,13 +86,39 @@ class ServiceTest(unittest.TestCase):
                                   headers={"Origin": "https://example.test"})
         self.assertEqual(denied.status_code, 403)
         self.assertEqual(self.create(csrf="invalid").status_code, 403)
-        for invalid in ("http://aelita-production.ru/", "https://example.test/", "https://aelita-production.ru.evil.test/",
-                        "https://aelita-production.ru/account/reset", "https://aelita-production.ru/?next=/events"):
-            self.assertEqual(self.create(destination=invalid).status_code, 400)
+        invalid_destinations = (
+            "http://aelita-production.ru/", "https://aelita-production.ru/account/reset",
+            "https://aelita-production.ru./?next=/events", "https://user:secret@example.org/",
+            "https://127.0.0.1/", "http://[::1]/", "http://127.1/", "http://2130706433/",
+            "http://0x7f.0.0.1/", "http://router.local/", "https://aelprod.ru/od-tg",
+            "https://example.org:0/", "https://example.org:65536/", "https://example.org\\@test.org/",
+            "https://exa+mple.org/", "https://[v1.example.org]/", "javascript:alert(1)",
+        )
+        for invalid in invalid_destinations:
+            with self.subTest(destination=invalid):
+                self.assertEqual(self.create(destination=invalid).status_code, 400)
         self.assertEqual(self.create("privacy").status_code, 400)
         self.assertEqual(self.create().status_code, 303)
         self.assertEqual(self.create().status_code, 400)
         self.assertEqual(self.client.get("/check", params={"link": "https://example.test/od-tg"}).status_code, 404)
+
+    def test_public_external_destinations_keep_query_and_fragment(self):
+        urls = {
+            "external-tg": ("https://t.me/some_channel?start=abc%2B123&ref=x&ref=y#view", None),
+            "external-vk": ("https://vk.com/video-1_2?list=a%26b&autoplay=1", None),
+            "external-http": ("http://example.org:8080/news?id=42#details", None),
+            "external-idn": ("https://пример.рф/path", "https://xn--e1afmkfd.xn--p1ai/path"),
+            "external-ip": ("https://[2606:4700:4700::1111]/", None),
+        }
+        for code, (destination, canonical) in urls.items():
+            with self.subTest(code=code):
+                self.assertEqual(self.create(code, destination=destination).status_code, 303)
+                check = self.client.get(f"/check/{code}")
+                self.assertEqual(check.status_code, 200)
+                self.assertIn("Перейти по ссылке", check.text)
+                hit = self.client.get(f"/{code}", headers=self.agent)
+                self.assertEqual(hit.status_code, 302)
+                self.assertEqual(hit.headers["location"], canonical or destination)
 
     def test_live_project_and_checkout_urls_keep_their_destinations(self):
         tags = (
