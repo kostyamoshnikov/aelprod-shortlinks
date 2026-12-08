@@ -33,7 +33,7 @@ nav a span { color: var(--gold); margin-left: .4em; }
 
 .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .91fr); gap: clamp(32px, 5vw, 82px); align-items: center; padding-top: clamp(36px, 6vw, 86px); }
 .hero-copy { padding: 38px 0 42px; }
-.domain { margin: 0 0 24px; color: var(--gold); font: 500 .77rem/1.45 var(--display); letter-spacing: .22em; }
+.domain { margin: 0 0 24px; color: var(--gold); font: 500 .77rem/1.45 var(--display); letter-spacing: .22em; overflow-wrap: anywhere; }
 .domain::before { content: ""; display: inline-block; vertical-align: middle; width: 26px; height: 1px; margin-right: 12px; background: var(--gold); }
 h1, h2 { font-family: var(--display); font-weight: 400; line-height: 1.18; letter-spacing: -.025em; margin: 0 0 .65em; }
 h1 { font-size: clamp(2.2rem, 5.2vw, 5rem); font-weight: 300; }

@@ -30,6 +30,8 @@ from starlette.staticfiles import StaticFiles
 ROOT = Path(__file__).resolve().parent
 SITE = "https://aelita-production.ru"
 SHORT_DOMAIN = "https://aelprod.ru"
+AMVERA_HOST = "aelprod-aelita-production.msk1.amvera.tech"
+AMVERA_ORIGIN = f"https://{AMVERA_HOST}"
 MSK = ZoneInfo("Europe/Moscow")
 RETENTION_DAYS = 365
 CHANNELS = {
@@ -178,7 +180,7 @@ def approved_destination(value):
                 not all(DNS_LABEL.fullmatch(label) for label in labels) or
                 NUMERIC_HOST_LABEL.fullmatch(labels[-1])):
             raise ValueError("Укажи адрес с публичным доменным именем.")
-        if ascii_host == urlsplit(SHORT_DOMAIN).hostname:
+        if ascii_host in {urlsplit(SHORT_DOMAIN).hostname, AMVERA_HOST}:
             raise ValueError("Вставь исходный адрес вместо уже сокращённой ссылки Аэлиты.")
         if ascii_host == "aelita-production.ru":
             return aelita_destination(parts)
@@ -231,13 +233,13 @@ def checked_code(value, origin):
         return raw
     if not raw or len(raw) > 1024:
         return None
-    if raw.lower().startswith("aelprod.ru/"):
+    if raw.lower().startswith(("aelprod.ru/", f"{AMVERA_HOST}/")):
         raw = "https://" + raw
     try:
         parts = urlsplit(raw)
     except ValueError:
         return None
-    if f"{parts.scheme}://{parts.netloc.lower()}" not in (SHORT_DOMAIN, origin):
+    if f"{parts.scheme}://{parts.netloc.lower()}" not in (SHORT_DOMAIN, AMVERA_ORIGIN, origin):
         return None
     code = parts.path.strip("/")
     return code if valid_code(code) else None
@@ -280,9 +282,17 @@ def page(title, body, code=200, *, robots="noindex,nofollow", scripts=""):
                                scripts=scripts, year=datetime.now(MSK).year), status_code=code)
 
 
+def request_origin(request):
+    host = request.headers.get("host", "").lower()
+    if host in {AMVERA_HOST, f"{AMVERA_HOST}:443"}:
+        return AMVERA_ORIGIN
+    return request.app.state.config["origin"]
+
+
 def home(request):
     mark = (ROOT / "templates" / "aelita-mark.html").read_text(encoding="utf-8")
-    return page("Короткие ссылки Аэлиты", render("home", mark=mark), robots="index,follow")
+    host = escape(urlsplit(request_origin(request)).netloc)
+    return page("Короткие ссылки Аэлиты", render("home", mark=mark, host=host), robots="index,follow")
 
 
 def privacy(request):
@@ -292,7 +302,7 @@ def privacy(request):
 def verify(request):
     config = request.app.state.config
     raw = request.path_params.get("code", request.query_params.get("link", ""))
-    code = checked_code(raw, config["origin"])
+    code = checked_code(raw, request_origin(request))
     row = lookup(config, code) if code else None
     if row is None:
         return page("Ссылка не найдена", render("result", status="Проверка ссылки",
@@ -351,6 +361,8 @@ def stats(config, days):
 
 def dashboard(request, error="", code=200, fields=None):
     config = request.app.state.config
+    origin = request_origin(request)
+    host = urlsplit(origin).netloc
     days = chosen_period(request)
     rows = stats(config, int(days))
     fields = fields or {}
@@ -362,8 +374,8 @@ def dashboard(request, error="", code=200, fields=None):
         f'<option value="{value}"{" selected" if value == days else ""}>{value} дн.</option>'
         for value in sorted(PERIODS, key=int)
     )
-    table = "".join(render("row", code=row["code"], url=escape(f'{config["origin"]}/{row["code"]}'),
-                           short=escape(f'aelprod.ru/{row["code"]}'),
+    table = "".join(render("row", code=row["code"], url=escape(f'{origin}/{row["code"]}'),
+                           short=escape(f'{host}/{row["code"]}'),
                            campaign=escape(row["campaign"]), placement=escape(row["placement"]),
                            channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"],
                            state="Работает" if row["active"] else "Отключена",
@@ -384,7 +396,7 @@ def admin(request):
 
 async def checked_form(request):
     config = request.app.state.config
-    if request.headers.get("origin") != config["origin"]:
+    if request.headers.get("origin") != request_origin(request):
         raise PermissionError
     if request.headers.get("content-type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
         raise ValueError("Ожидалась форма кабинета.")
@@ -470,6 +482,7 @@ def csv_report(request):
     if denied is not None:
         return denied
     config = request.app.state.config
+    origin = request_origin(request)
     begin = cutoff(int(chosen_period(request)))
     output = io.StringIO(newline="")
     writer = csv.writer(output, delimiter=";")
@@ -481,7 +494,7 @@ def csv_report(request):
             WHERE d.day >= ? ORDER BY d.day DESC, l.code
         """, (begin,))
         for row in rows:
-            writer.writerow([row["day"], f'{config["origin"]}/{row["code"]}', csv_cell(row["campaign"]),
+            writer.writerow([row["day"], f'{origin}/{row["code"]}', csv_cell(row["campaign"]),
                              CHANNELS[row["channel"]], csv_cell(row["placement"]), row["total"]])
     return Response(output.getvalue().encode("utf-8-sig"), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="aelprod-clicks.csv"'})

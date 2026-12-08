@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from starlette.testclient import TestClient
 
-from service import MSK, SHORT_DOMAIN, add_click, app, configuration, database, initialize, prune
+from service import AMVERA_HOST, AMVERA_ORIGIN, MSK, SHORT_DOMAIN, add_click, app, configuration, database, initialize, prune
 
 
 class ServiceTest(unittest.TestCase):
@@ -142,6 +142,29 @@ class ServiceTest(unittest.TestCase):
         report = self.client.get("/admin/clicks.csv", auth=self.auth)
         rows = list(csv.DictReader(io.StringIO(report.content.decode("utf-8-sig")), delimiter=";"))
         self.assertEqual([row["Переходы"] for row in rows], ["1", "1", "1"])
+
+    def test_technical_host_issues_and_verifies_external_links(self):
+        code = "preview-external"
+        destination = "https://t.me/some_channel?utm_source=project#info"
+        form = {
+            "code": code, "destination": destination, "campaign": "Проверка",
+            "channel": "telegram", "placement": "Технический адрес", "csrf": self.csrf,
+        }
+        path = f"{AMVERA_ORIGIN}/admin/links"
+        for origin in (SHORT_DOMAIN, "https://another.msk1.amvera.tech"):
+            denied = self.client.post(path, auth=self.auth, data=form, headers={"Origin": origin})
+            self.assertEqual(denied.status_code, 403)
+        created = self.client.post(path, auth=self.auth, data=form, headers={"Origin": AMVERA_ORIGIN})
+        self.assertEqual(created.status_code, 303)
+        dashboard = self.client.get(f"{AMVERA_ORIGIN}/admin/", auth=self.auth)
+        self.assertIn(f'data-url="{AMVERA_ORIGIN}/{code}"', dashboard.text)
+        verified = self.client.get(f"{SHORT_DOMAIN}/check", params={"link": f"{AMVERA_HOST}/{code}"})
+        self.assertEqual(verified.status_code, 200)
+        redirect = self.client.get(f"{AMVERA_ORIGIN}/{code}", headers=self.agent)
+        self.assertEqual(redirect.status_code, 302)
+        self.assertEqual(redirect.headers["location"], destination)
+        report = self.client.get(f"{AMVERA_ORIGIN}/admin/clicks.csv", auth=self.auth)
+        self.assertIn(f"{AMVERA_ORIGIN}/{code}", report.text)
 
     def test_checkout_parameters_are_limited_to_supported_addresses(self):
         site = "https://aelita-production.ru"
