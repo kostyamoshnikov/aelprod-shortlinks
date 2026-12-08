@@ -59,6 +59,7 @@ input::placeholder { color: #a89883; opacity: 1; }
 .check-form { max-width: 580px; margin-top: 40px; }
 .check-form label, .issue-form label input, .issue-form label select { margin-bottom: 8px; }
 .check-actions { display: flex; align-items: stretch; gap: 10px; }
+.check-actions button[hidden] { display: none; }
 button, .button { appearance: none; border: 1px solid var(--gold); background: var(--gold); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; gap: 12px; text-decoration: none; font-weight: 500; border-radius: 0; white-space: nowrap; padding: 11px 17px; min-height: 45px; cursor: pointer; }
 button:hover, .button:hover { background: var(--bone); color: var(--ink); border-color: var(--bone); }
 button.secondary, .button.secondary { background: transparent; border-color: #726452; color: var(--bone); }

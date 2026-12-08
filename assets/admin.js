@@ -5,6 +5,17 @@ const dialog = document.querySelector("#qr-dialog");
 const canvas = document.querySelector("#qr-canvas");
 const qrDownload = document.querySelector("#qr-download");
 const qrUrl = document.querySelector("#qr-url");
+const destinationField = document.querySelector('.issue-form input[name="destination"]');
+
+try {
+  const pendingDestination = sessionStorage.getItem("aelprod:pending-destination");
+  if (pendingDestination !== null) {
+    sessionStorage.removeItem("aelprod:pending-destination");
+    if (destinationField && !destinationField.value) destinationField.value = pendingDestination;
+  }
+} catch {
+  // The address can still be pasted directly into the form.
+}
 
 document.querySelectorAll(".copy").forEach((button) => {
   button.addEventListener("click", async () => {

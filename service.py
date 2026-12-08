@@ -292,7 +292,8 @@ def request_origin(request):
 def home(request):
     mark = (ROOT / "templates" / "aelita-mark.html").read_text(encoding="utf-8")
     host = escape(urlsplit(request_origin(request)).netloc)
-    return page("Короткие ссылки Аэлиты", render("home", mark=mark, host=host), robots="index,follow")
+    return page("Короткие ссылки Аэлиты", render("home", mark=mark, host=host), robots="index,follow",
+                scripts='<script defer src="/assets/home.js"></script>')
 
 
 def privacy(request):

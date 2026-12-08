@@ -2,12 +2,13 @@
   <div class="hero-copy">
     <p class="domain">$host</p>
     <h1 id="main-title">Короткие ссылки <em>Аэлиты</em></h1>
-    <p class="intro">Проверьте, выпустила ли Аэлита ссылку, и посмотрите, на какую страницу она ведёт.</p>
+    <p class="intro">Сократите адрес в кабинете или проверьте выпущенную ссылку Аэлиты.</p>
     <form class="check-form" method="get" action="/check">
-      <label for="link">Короткая ссылка</label>
+      <label for="link">Адрес ссылки</label>
       <div class="check-actions">
-        <input id="link" name="link" type="text" placeholder="$host/…" maxlength="1024" required autocomplete="off" autocapitalize="off" spellcheck="false">
-        <button type="submit">Проверить <span aria-hidden="true">→</span></button>
+        <input id="link" name="link" type="text" placeholder="$host/…" maxlength="1600" required autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button id="prepare-short-link" type="button" hidden>Сократить</button>
+        <button type="submit" class="secondary">Проверить</button>
       </div>
     </form>
   </div>
