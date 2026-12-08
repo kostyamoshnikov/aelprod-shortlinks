@@ -7,6 +7,16 @@ const qrDownload = document.querySelector("#qr-download");
 const qrUrl = document.querySelector("#qr-url");
 const destinationField = document.querySelector('.issue-form input[name="destination"]');
 const knownLinks = document.querySelector("#known-links");
+let lookupTimer;
+
+async function copyAddress(url, message = feedback) {
+  try {
+    await navigator.clipboard.writeText(url);
+    message.textContent = "Ссылка скопирована.";
+  } catch {
+    message.textContent = url;
+  }
+}
 
 try {
   const pendingDestination = sessionStorage.getItem("aelprod:pending-destination");
@@ -38,6 +48,8 @@ async function showKnownLinks() {
       const heading = document.createElement("strong");
       heading.textContent = "Уже выпущенные ссылки";
       const list = document.createElement("ul");
+      const message = document.createElement("output");
+      message.setAttribute("aria-live", "polite");
       for (const match of matches) {
         const item = document.createElement("li");
         const link = document.createElement("a");
@@ -45,9 +57,18 @@ async function showKnownLinks() {
         link.textContent = match.code;
         const status = match.active ? "" : " · Отключена";
         item.append(link, ` · ${match.campaign} · ${match.channel} · ${match.placement}${status}`);
+        if (match.active) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "text-button";
+          button.textContent = "Копировать";
+          const shortUrl = new URL("/" + encodeURIComponent(match.code), window.location.origin).href;
+          button.addEventListener("click", () => copyAddress(shortUrl, message));
+          item.append(" ", button);
+        }
         list.append(item);
       }
-      knownLinks.append(heading, list);
+      knownLinks.append(heading, list, message);
     } else {
       knownLinks.textContent = "Для этого адреса пока нет коротких ссылок.";
     }
@@ -58,20 +79,16 @@ async function showKnownLinks() {
 }
 
 if (destinationField && knownLinks) {
-  destinationField.addEventListener("input", () => { knownLinks.hidden = true; });
-  destinationField.addEventListener("change", showKnownLinks);
+  destinationField.addEventListener("input", () => {
+    knownLinks.hidden = true;
+    window.clearTimeout(lookupTimer);
+    lookupTimer = window.setTimeout(showKnownLinks, 240);
+  });
   showKnownLinks();
 }
 
 document.querySelectorAll(".copy").forEach((button) => {
-  button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(button.dataset.url);
-      feedback.textContent = "Ссылка скопирована.";
-    } catch {
-      feedback.textContent = button.dataset.url;
-    }
-  });
+  button.addEventListener("click", () => copyAddress(button.dataset.url));
 });
 
 document.querySelectorAll(".qr").forEach((button) => {
