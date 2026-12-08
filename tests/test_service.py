@@ -104,7 +104,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.create(campaign="Другое размещение").status_code, 400)
         self.assertEqual(self.client.get("/check", params={"link": "https://example.test/od-tg"}).status_code, 404)
 
-    def test_link_stats_are_public_only_for_external_links(self):
+    def test_link_stats_are_public_for_aelita_and_external_links(self):
         destination = "https://vk.com/video-1_2"
         self.assertEqual(self.create("team-vk", destination=destination).status_code, 303)
         external = self.create("", destination=destination, kind="external")
@@ -131,15 +131,14 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("Внешняя короткая ссылка", checked.text)
         self.assertIn(f'href="{public_path}"', checked.text)
 
-        private_path = "/check/team-vk/stats"
-        failed = self.client.get(private_path)
-        self.assertEqual(failed.status_code, 401)
-        self.assertIn("Basic", failed.headers["www-authenticate"])
-        self.assertEqual(self.client.get(private_path, auth=("team", "wrong")).status_code, 401)
-        private = self.client.get(private_path, auth=self.auth)
-        self.assertEqual(private.status_code, 200)
-        self.assertIn('<strong class="numeric">1</strong>', private.text)
+        team = self.client.get("/check/team-vk/stats")
+        self.assertEqual(team.status_code, 200)
+        self.assertNotIn("www-authenticate", team.headers)
+        self.assertIn('<strong class="numeric">1</strong>', team.text)
+        self.assertNotIn("Анонс в Telegram", team.text)
+        self.assertNotIn("Одержимость", team.text)
         self.assertEqual(self.client.get("/check/unknown/stats").status_code, 404)
+        self.assertEqual(self.client.get("/admin/clicks.csv").status_code, 401)
 
     def test_team_changes_link_kind_and_preserves_click_history(self):
         destination = "https://example.org/guest"
@@ -154,10 +153,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.client.post(path, auth=self.auth, data=fields, headers=headers).status_code, 303)
         stats_path = "/check/guest/stats"
         self.assertIn('<strong class="numeric">1</strong>', self.client.get(stats_path).text)
-        private = self.client.post(path, auth=self.auth, data={**fields, "kind": "aelita"}, headers=headers)
-        self.assertEqual(private.status_code, 303)
-        self.assertEqual(self.client.get(stats_path).status_code, 401)
-        self.assertIn('<strong class="numeric">1</strong>', self.client.get(stats_path, auth=self.auth).text)
+        restored = self.client.post(path, auth=self.auth, data={**fields, "kind": "aelita"}, headers=headers)
+        self.assertEqual(restored.status_code, 303)
+        self.assertIn("Выпущена Аэлитой", self.client.get("/check/guest").text)
+        self.assertIn('<strong class="numeric">1</strong>', self.client.get(stats_path).text)
 
         for domain, code in (("aelita-production.ru", "brand"), ("tickets.aelita-production.ru", "brand-tickets")):
             with self.subTest(domain=domain):
@@ -166,7 +165,26 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(self.create(code, destination=site).status_code, 303)
                 block = self.client.post(f"/admin/links/{code}/kind", auth=self.auth, data=fields, headers=headers)
                 self.assertEqual(block.status_code, 400)
-                self.assertEqual(self.client.get(f"/check/{code}/stats").status_code, 401)
+                self.assertEqual(self.client.get(f"/check/{code}/stats").status_code, 200)
+
+    def test_public_links_work_before_admin_is_configured(self):
+        self.assertEqual(self.create().status_code, 303)
+        with patch.dict(os.environ):
+            os.environ.pop("AELSHORT_ADMIN_TOKEN")
+            with TestClient(app, base_url=SHORT_DOMAIN, follow_redirects=False) as public:
+                self.assertEqual(public.get("/healthz").status_code, 200)
+                self.assertEqual(public.get("/od-tg", headers=self.agent).status_code, 302)
+                self.assertEqual(public.get("/check/od-tg").status_code, 200)
+                report = public.get("/check/od-tg/stats")
+                self.assertEqual(report.status_code, 200)
+                self.assertIn('<strong class="numeric">1</strong>', report.text)
+                for path in ("/admin/", "/admin/clicks.csv"):
+                    self.assertEqual(public.get(path, auth=self.auth).status_code, 503)
+                for path in ("/admin/links", "/admin/links/od-tg/state", "/admin/links/od-tg/kind",
+                             "/admin/matches"):
+                    response = public.post(path, auth=self.auth, data={"csrf": self.csrf},
+                                           headers={"Origin": SHORT_DOMAIN})
+                    self.assertEqual(response.status_code, 503)
 
     def test_smart_creation_reuses_only_the_same_placement_and_encrypts_the_url(self):
         destination = "https://t.me/some_channel?utm_source=story#details"

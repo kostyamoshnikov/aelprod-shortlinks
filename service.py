@@ -47,8 +47,8 @@ CHANNELS = {
     "other": "Другое",
 }
 LINK_KINDS = {
-    "aelita": "Ссылка Аэлиты · статистика для команды",
-    "external": "Внешняя ссылка · открытая статистика",
+    "aelita": "Ссылка Аэлиты",
+    "external": "Внешняя ссылка",
 }
 CODE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -74,7 +74,7 @@ def configuration():
     if origin != SHORT_DOMAIN and not re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}", origin):
         raise RuntimeError("AELSHORT_ORIGIN должен быть https://aelprod.ru или HTTP на 127.0.0.1 для теста")
     token = os.environ.get("AELSHORT_ADMIN_TOKEN", "")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+    if token and not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise RuntimeError("Задайте случайный AELSHORT_ADMIN_TOKEN длиной от 32 символов")
     journal_mode = os.environ.get("AELSHORT_SQLITE_JOURNAL_MODE", "WAL").upper()
     if journal_mode not in {"WAL", "DELETE"}:
@@ -83,8 +83,8 @@ def configuration():
         "db": Path(os.environ.get("AELSHORT_DATABASE", ROOT / "data" / "links.sqlite3")),
         "origin": origin,
         "journal_mode": journal_mode,
-        "auth": b"Basic " + base64.b64encode(f"team:{token}".encode()),
-        "csrf": hmac.new(token.encode(), b"aelprod-admin-form-v1", hashlib.sha256).hexdigest(),
+        "auth": b"Basic " + base64.b64encode(f"team:{token}".encode()) if token else None,
+        "csrf": hmac.new(token.encode(), b"aelprod-admin-form-v1", hashlib.sha256).hexdigest() if token else None,
     }
 
 
@@ -422,8 +422,11 @@ def redirect(request):
 
 
 def authorize(request):
+    expected = request.app.state.config["auth"]
+    if expected is None:
+        return PlainTextResponse("Кабинет команды пока не настроен.", status_code=503)
     supplied = request.headers.get("authorization", "").encode()
-    if not hmac.compare_digest(supplied, request.app.state.config["auth"]):
+    if not hmac.compare_digest(supplied, expected):
         return PlainTextResponse("Вход для команды Аэлиты.", status_code=401,
                                  headers={"WWW-Authenticate": 'Basic realm="AELITA team", charset="UTF-8"'})
     return None
@@ -446,20 +449,17 @@ def link_stats(request):
     if not valid_code(code):
         return PlainTextResponse("Ссылка не найдена.", status_code=404)
 
-    denied = authorize(request)
     days = chosen_period(request)
     with database(request.app.state.config) as conn:
         row = conn.execute("""
-            SELECT kind, CASE WHEN kind = 'external' OR ? THEN (
+            SELECT (
                 SELECT COALESCE(SUM(total), 0) FROM daily_clicks
                 WHERE code = links.code AND day >= ?
-            ) END AS clicks
+            ) AS clicks
             FROM links WHERE code = ?
-        """, (int(denied is None), cutoff(int(days)), code)).fetchone()
+        """, (cutoff(int(days)), code)).fetchone()
     if row is None:
         return PlainTextResponse("Ссылка не найдена.", status_code=404)
-    if denied is not None and row["kind"] != "external":
-        return denied
 
     short = escape(f'{urlsplit(request_origin(request)).netloc}/{code}')
     return page("Статистика переходов", render("link-stats", code=code, short=short,
@@ -496,7 +496,7 @@ def dashboard(request, error="", code=200, fields=None):
                            short=escape(f'{host}/{row["code"]}'),
                            campaign=escape(row["campaign"]), placement=escape(row["placement"]),
                            channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"], days=days,
-                           stats_access="Открыта" if row["kind"] == "external" else "Для команды",
+                           link_kind=LINK_KINDS[row["kind"]],
                            scope_action="Отметить как ссылку Аэлиты" if row["kind"] == "external" else "Отметить как внешнюю",
                            next_kind="aelita" if row["kind"] == "external" else "external",
                            state="Работает" if row["active"] else "Отключена",
@@ -540,7 +540,8 @@ async def checked_form(request):
     fields = {key: values[0] for key, values in parse_qs(
         data.decode("utf-8"), keep_blank_values=True, max_num_fields=12, errors="strict"
     ).items()}
-    if not hmac.compare_digest(fields.get("csrf", "").encode(), config["csrf"].encode()):
+    csrf = config["csrf"]
+    if csrf is None or not hmac.compare_digest(fields.get("csrf", "").encode(), csrf.encode()):
         raise PermissionError
     return fields
 
@@ -558,7 +559,7 @@ def checked_link_kind(kind, destination):
     if kind == "external":
         hostname = urlsplit(destination).hostname
         if hostname == AELITA_HOST or hostname.endswith(f".{AELITA_HOST}"):
-            raise ValueError("Статистика ссылок на сайт Аэлиты доступна команде.")
+            raise ValueError("Для адресов основного сайта выбери тип «Ссылка Аэлиты».")
     return kind
 
 

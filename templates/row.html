@@ -1,9 +1,11 @@
 <tr>
-  <td><a class="short-code" href="/check/$code">$short</a></td>
+  <td>
+    <a class="short-code" href="/check/$code">$short</a>
+    <span class="muted cell-detail">$link_kind</span>
+  </td>
   <td><strong>$campaign</strong><span class="muted cell-detail">$channel · $placement</span></td>
   <td class="numeric">
     <a href="/check/$code/stats?days=$days">$clicks</a>
-    <span class="muted cell-detail">$stats_access</span>
   </td>
   <td>$state</td>
   <td class="row-actions">
