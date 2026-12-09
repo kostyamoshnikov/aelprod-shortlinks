@@ -89,3 +89,24 @@ test("invalid addresses never get submitted in the public verification query", (
     assert.match(ui.field.error, /Вставьте адрес/);
   }
 });
+
+test("the compact address is shown without HTTPS and copied with it", async () => {
+  const copyScript = readFileSync(join(__dirname, "../assets/copy-link.js"), "utf8");
+  const fullAddress = "https://aelprod.ru/k5m8p2";
+  const field = { value: fullAddress };
+  const feedback = {};
+  let onClick;
+  let copied;
+  const elements = {
+    "#copy-public-link": { addEventListener(_name, fn) { onClick = fn; } },
+    "#public-short-url": field,
+    "#public-copy-feedback": feedback,
+  };
+  vm.runInNewContext(copyScript, {
+    document: { querySelector(selector) { return elements[selector]; } },
+    navigator: { clipboard: { async writeText(value) { copied = value; } } },
+  });
+  assert.equal(field.value, "aelprod.ru/k5m8p2");
+  await onClick();
+  assert.equal(copied, fullAddress);
+});

@@ -207,7 +207,7 @@ class ServiceTest(unittest.TestCase):
         first = self.client.post("/api/shorten", data=data, headers=headers)
         self.assertEqual(first.status_code, 303)
         result = first.headers["location"]
-        code = re.fullmatch(r"/check/([a-f0-9]{12})\?shortened=1", result)[1]
+        code = re.fullmatch(r"/check/([a-z0-9]{6})\?shortened=1", result)[1]
         self.assertEqual(self.client.post("/api/shorten", data=data, headers=headers).headers["location"], result)
         page = self.client.get(result)
         self.assertIn("Короткая ссылка готова", page.text)
@@ -228,12 +228,37 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(denied.status_code, 400)
         self.assertIn('role="alert"', denied.text)
         result = self.client.post("/api/shorten", data=data, headers=headers).headers["location"]
-        code = re.fullmatch(r"/check/([a-f0-9]{12})\?shortened=1", result)[1]
+        code = re.fullmatch(r"/check/([a-z0-9]{6})\?shortened=1", result)[1]
         pause = self.client.post(f"/admin/links/{code}/state", auth=self.auth,
                                  data={"active": "0", "csrf": self.csrf}, headers=headers)
         self.assertEqual(pause.status_code, 303)
         self.assertEqual(self.client.post("/api/shorten", data=data, headers=headers).status_code, 400)
         self.assertEqual(self.client.get(f"/{code}").status_code, 410)
+
+    def test_a_shorter_variant_of_a_legacy_public_code_keeps_one_counter(self):
+        headers = {"Origin": SHORT_DOMAIN}
+        destination = "https://example.org/legacy?source=fixture"
+        form = {"link": destination}
+        with patch("service.SHORT_CODE_LENGTH", 12), patch("service.SHORT_CODE_ALPHABET", "0123456789abcdef"):
+            original = self.client.post("/api/shorten", data=form, headers=headers).headers["location"]
+        old = re.fullmatch(r"/check/([a-f0-9]{12})\?shortened=1", original)[1]
+        self.assertEqual(self.client.get(f"/{old}", headers=self.agent).headers["location"], destination)
+        original_page = self.client.get(original)
+        self.assertIn("Сделать короче", original_page.text)
+        self.assertEqual(original_page.headers["referrer-policy"], "same-origin")
+        compact = self.client.post("/api/shorten", data={"link": old}, headers=headers).headers["location"]
+        alias = re.fullmatch(r"/check/([a-z0-9]{6})\?shortened=1", compact)[1]
+        self.assertEqual(self.client.post("/api/shorten", data=form, headers=headers).headers["location"], compact)
+        self.assertEqual(self.client.post("/api/shorten", data={"link": old}, headers=headers).headers["location"], compact)
+        self.assertIn(f'value="{SHORT_DOMAIN}/{alias}"', self.client.get(original).text)
+        self.assertEqual(self.client.get(f"/{alias}", headers=self.agent).headers["location"], destination)
+        for code in (old, alias):
+            self.assertIn('<strong class="numeric">2</strong>', self.client.get(f"/check/{code}/stats").text)
+        self.assertEqual(self.create(alias).status_code, 400)
+        self.assertEqual(self.client.post(f"/admin/links/{old}/state", auth=self.auth,
+                                          data={"active": "0", "csrf": self.csrf}, headers=headers).status_code, 303)
+        self.assertEqual(self.client.get(f"/{old}").status_code, 410)
+        self.assertEqual(self.client.get(f"/{alias}").status_code, 410)
 
     def test_smart_creation_reuses_only_the_same_placement_and_encrypts_the_url(self):
         destination = "https://t.me/some_channel?utm_source=story#details"

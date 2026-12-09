@@ -73,6 +73,8 @@ ADMIN_COOKIE = "aelprod_admin_session"
 ADMIN_SESSION_SECONDS = 12 * 60 * 60
 ADMIN_SESSION = re.compile(r"v1\.([0-9]{1,12})\.[A-Za-z0-9_-]{32}\.[a-f0-9]{64}")
 PUBLIC_LINKS_PER_MINUTE = 60
+SHORT_CODE_LENGTH = 6
+SHORT_CODE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 
 class PublicLinkLimitError(ValueError):
@@ -192,6 +194,9 @@ def initialize(config):
         if "kind" not in columns:
             conn.execute("ALTER TABLE links ADD COLUMN kind TEXT NOT NULL DEFAULT 'aelita' "
                          "CHECK (kind IN ('aelita', 'external'))")
+        if "short_code" not in columns:
+            conn.execute("ALTER TABLE links ADD COLUMN short_code TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS links_short_code ON links(short_code)")
         conn.execute("CREATE INDEX IF NOT EXISTS links_destination_tag ON links(destination_tag)")
         conn.execute("CREATE INDEX IF NOT EXISTS links_legacy_destination ON links(destination) WHERE destination_tag IS NULL")
         sealed = conn.execute("SELECT code, destination, destination_tag FROM links WHERE destination_tag IS NOT NULL LIMIT 1").fetchone()
@@ -337,7 +342,11 @@ def lookup(config, code):
     if not valid_code(code):
         return None
     with database(config) as conn:
-        return conn.execute("SELECT * FROM links WHERE code = ?", (code,)).fetchone()
+        return conn.execute("SELECT * FROM links WHERE code = ? OR short_code = ?", (code, code)).fetchone()
+
+
+def is_public_link(row):
+    return row["kind"] == "external" and not row["campaign"] and not row["placement"]
 
 
 def click_counts(request):
@@ -403,7 +412,7 @@ def verify(request):
                     title="Ссылка не найдена", detail="Проверьте адрес из афиши или сообщения.",
                     target="", action=""), 404)
     is_external = row["kind"] == "external"
-    is_public = is_external and not row["campaign"] and not row["placement"]
+    is_public = is_public_link(row)
     status = LINK_KINDS["external"] if is_external else "Выпущена Аэлитой"
     if is_public:
         status = "Публичная ссылка"
@@ -422,13 +431,19 @@ def verify(request):
     scripts = ""
     if request.query_params.get("shortened") == "1":
         title = "Короткая ссылка готова"
-        target = render("public-share", short=escape(f"{config['origin']}/{code}")) + target
-        scripts = '<script defer src="/assets/copy-link.js"></script>'
+        share_code = row["short_code"] or code
+        target = render("public-share", short=escape(f"{config['origin']}/{share_code}")) + target
+        scripts = '<script defer src="/assets/copy-link.js?v=9"></script>'
+    action = (f'<a class="button" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
+              f'<a href="/check/{code}/stats">Статистика</a>')
+    if row["short_code"] and code != row["short_code"]:
+        action += f'<a href="/check/{row["short_code"]}?shortened=1">Короткий вариант</a>'
+    elif is_public and len(code) > SHORT_CODE_LENGTH:
+        action += (f'<form action="/api/shorten" method="post"><input type="hidden" name="link" value="{code}">'
+                   '<button class="secondary" type="submit">Сделать короче</button></form>')
     detail = render("result", status=status, title=title,
                     detail="Перед переходом можно сверить адрес назначения.",
-                    target=target,
-                    action=(f'<a class="button" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
-                            f'<a href="/check/{code}/stats">Статистика</a>'))
+                    target=target, action=action)
     return page(title, detail, scripts=scripts)
 
 
@@ -443,7 +458,7 @@ def redirect(request):
     except (InvalidToken, ValueError):
         return PlainTextResponse("Переход временно недоступен.", status_code=503)
     if click_counts(request):
-        add_click(config, code)
+        add_click(config, row["code"])
     return RedirectResponse(destination, status_code=302)
 
 
@@ -517,8 +532,8 @@ def link_stats(request):
                 SELECT COALESCE(SUM(total), 0) FROM daily_clicks
                 WHERE code = links.code AND day >= ?
             ) AS clicks
-            FROM links WHERE code = ?
-        """, (cutoff(int(days)), code)).fetchone()
+            FROM links WHERE code = ? OR short_code = ?
+        """, (cutoff(int(days)), code, code)).fetchone()
     if row is None:
         return PlainTextResponse("Ссылка не найдена.", status_code=404)
 
@@ -666,6 +681,40 @@ def checked_link_kind(kind, destination):
     return kind
 
 
+def code_in_use(conn, code):
+    return conn.execute("SELECT 1 FROM links WHERE code = ? OR short_code = ?", (code, code)).fetchone() is not None
+
+
+def generate_short_code(conn):
+    for _ in range(8):
+        code = "".join(secrets.choice(SHORT_CODE_ALPHABET) for _ in range(SHORT_CODE_LENGTH))
+        if valid_code(code) and not code_in_use(conn, code):
+            return code
+    raise ValueError("Не удалось подобрать короткий код. Попробуй ещё раз.")
+
+
+def public_short_code(conn, row):
+    if row["short_code"]:
+        return row["short_code"]
+    code = row["code"]
+    if len(code) <= SHORT_CODE_LENGTH:
+        return code
+    alias = generate_short_code(conn)
+    conn.execute("UPDATE links SET short_code = ? WHERE code = ?", (alias, code))
+    return alias
+
+
+def shorten_existing_code(config, code):
+    if len(code) <= SHORT_CODE_LENGTH:
+        return code
+    with database(config) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM links WHERE code = ?", (code,)).fetchone()
+        if row is not None and row["active"] and is_public_link(row):
+            return public_short_code(conn, row)
+    return code
+
+
 def save_link(config, fields, *, public=False):
     destination = approved_destination(fields.get("destination", "").strip())
     if public:
@@ -684,15 +733,17 @@ def save_link(config, fields, *, public=False):
     with database(config) as conn:
         conn.execute("BEGIN IMMEDIATE")
         same_placement = conn.execute("""
-            SELECT code, active FROM links
+            SELECT code, active, short_code FROM links
             WHERE (destination_tag = ? OR (destination_tag IS NULL AND destination = ?))
               AND campaign = ? AND channel = ? AND placement = ? AND kind = ?
               AND (? = '' OR code = ?)
             ORDER BY active DESC, created_at, code LIMIT 1
         """, (tag, destination, campaign, channel, placement, kind, code, code)).fetchone()
         if same_placement is not None:
-            if public and not same_placement["active"]:
-                raise ValueError("Короткая ссылка на этот адрес отключена.")
+            if public:
+                if not same_placement["active"]:
+                    raise ValueError("Короткая ссылка на этот адрес отключена.")
+                return public_short_code(conn, same_placement), True
             return same_placement["code"], True
 
         now = datetime.now(timezone.utc)
@@ -704,19 +755,15 @@ def save_link(config, fields, *, public=False):
             if recent >= PUBLIC_LINKS_PER_MINUTE:
                 raise PublicLinkLimitError("Сейчас много запросов. Попробуй ещё раз через минуту.")
 
-        for _ in range(5):
-            new_code = code or secrets.token_hex(6)
-            ciphertext = config["destination_cipher"].encrypt(f"{new_code}\0{destination}".encode("utf-8")).decode("ascii")
-            result = conn.execute("""
-                INSERT INTO links (code, destination, destination_tag, campaign, channel, placement, kind, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO NOTHING
-            """, (new_code, ciphertext, tag, campaign, channel, placement, kind, now.isoformat()))
-            if result.rowcount:
-                return new_code, False
-            if code:
-                break
-    raise ValueError("Не удалось подобрать короткий код. Попробуй ещё раз." if public else
-                     "Этот код занят. Укажи другой код.")
+        if code and code_in_use(conn, code):
+            raise ValueError("Этот код занят. Укажи другой код.")
+        new_code = code or generate_short_code(conn)
+        ciphertext = config["destination_cipher"].encrypt(f"{new_code}\0{destination}".encode("utf-8")).decode("ascii")
+        conn.execute("""
+            INSERT INTO links (code, destination, destination_tag, campaign, channel, placement, kind, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (new_code, ciphertext, tag, campaign, channel, placement, kind, now.isoformat()))
+        return new_code, False
 
 
 async def shorten(request):
@@ -726,6 +773,7 @@ async def shorten(request):
         address = fields.get("link", "").strip()
         code = checked_code(address, request_origin(request))
         if code:
+            code = await run_in_threadpool(shorten_existing_code, request.app.state.config, code)
             return RedirectResponse(f"/check/{code}?shortened=1", status_code=303)
         destination = address
         if not re.match(r"[a-z][a-z0-9+.-]*://", destination, re.I):
@@ -873,7 +921,7 @@ def health(request):
 async def headers(request, call_next):
     response = await call_next(request)
     path = request.url.path
-    form_page = path in {"/", "/api/shorten"} or path.startswith("/admin/")
+    form_page = path in {"/", "/check", "/api/shorten"} or path.startswith(("/admin/", "/check/"))
     response.headers["Referrer-Policy"] = "same-origin" if form_page else "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
