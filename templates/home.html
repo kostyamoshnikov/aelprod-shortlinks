@@ -2,13 +2,14 @@
   <div class="hero-copy">
     <p class="domain">$host</p>
     <h1 id="main-title">Короткие ссылки <em>Аэлиты</em></h1>
-    <p class="intro">Сократите адрес в кабинете или проверьте выпущенную ссылку Аэлиты.</p>
-    <form id="link-entry" class="check-form" method="get" action="/check" data-short-hosts="$short_hosts">
+    <p class="intro">Сократите адрес страницы или проверьте короткую ссылку без входа.</p>
+    <form id="link-entry" class="check-form" method="post" action="/api/shorten" data-short-hosts="$short_hosts">
       <label for="link">Адрес ссылки</label>
+      $feedback
       <div class="check-actions">
-        <input id="link" name="link" type="text" placeholder="Адрес страницы или $host/…" maxlength="1600" required autocomplete="off" autocapitalize="off" spellcheck="false">
-        <button id="prepare-short-link" type="button" hidden disabled>Сократить</button>
-        <button id="verify-short-link" type="submit" class="secondary">Проверить</button>
+        <input id="link" name="link" type="text" value="$address" placeholder="Адрес страницы или $host/…" maxlength="1600" required autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button id="prepare-short-link" type="submit">Сократить</button>
+        <button id="verify-short-link" type="submit" formaction="/check" formmethod="get" class="secondary">Проверить</button>
       </div>
     </form>
   </div>

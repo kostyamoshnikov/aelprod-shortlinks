@@ -81,7 +81,12 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT total FROM daily_clicks").fetchone()[0], 1)
 
     def test_access_and_destination_rules(self):
-        self.assertEqual(self.client.get("/admin/").status_code, 401)
+        legacy_entry = self.client.get("/admin/")
+        self.assertEqual(legacy_entry.status_code, 303)
+        self.assertEqual(legacy_entry.headers["location"], "/#link")
+        login = self.client.get("/admin/login")
+        self.assertEqual(login.status_code, 200)
+        self.assertIn('href="/#link"', login.text)
         self.assertEqual(self.client.get("/admin/clicks.csv").status_code, 401)
         denied = self.client.post("/admin/links", auth=self.auth, data={"csrf": self.csrf},
                                   headers={"Origin": "https://example.test"})
@@ -178,13 +183,57 @@ class ServiceTest(unittest.TestCase):
                 report = public.get("/check/od-tg/stats")
                 self.assertEqual(report.status_code, 200)
                 self.assertIn('<strong class="numeric">1</strong>', report.text)
-                for path in ("/admin/", "/admin/clicks.csv"):
+                anonymous = public.post("/api/shorten", data={"link": "example.org/no-account"},
+                                        headers={"Origin": SHORT_DOMAIN})
+                self.assertEqual(anonymous.status_code, 303)
+                self.assertIn("Короткая ссылка готова", public.get(anonymous.headers["location"]).text)
+                self.assertEqual(public.get("/admin/").headers["location"], "/#link")
+                for path in ("/admin/login", "/admin/clicks.csv"):
                     self.assertEqual(public.get(path, auth=self.auth).status_code, 503)
                 for path in ("/admin/links", "/admin/links/od-tg/state", "/admin/links/od-tg/kind",
                              "/admin/matches"):
                     response = public.post(path, auth=self.auth, data={"csrf": self.csrf},
                                            headers={"Origin": SHORT_DOMAIN})
                     self.assertEqual(response.status_code, 503)
+
+    def test_shortening_on_main_page_reuses_a_public_code_and_keeps_team_statistics_separate(self):
+        target = "https://aelita-production.ru/?utm_source=public"
+        self.assertEqual(self.create("team-original", destination=target).status_code, 303)
+        home = self.client.get("/")
+        self.assertIn('method="post" action="/api/shorten"', home.text)
+        self.assertEqual(home.headers["referrer-policy"], "same-origin")
+        data = {"link": target, "kind": "aelita", "code": "client-chosen"}
+        headers = {"Origin": SHORT_DOMAIN}
+        first = self.client.post("/api/shorten", data=data, headers=headers)
+        self.assertEqual(first.status_code, 303)
+        result = first.headers["location"]
+        code = re.fullmatch(r"/check/([a-f0-9]{12})\?shortened=1", result)[1]
+        self.assertEqual(self.client.post("/api/shorten", data=data, headers=headers).headers["location"], result)
+        page = self.client.get(result)
+        self.assertIn("Короткая ссылка готова", page.text)
+        self.assertIn(f'value="{SHORT_DOMAIN}/{code}"', page.text)
+        self.assertNotIn("Выпущена Аэлитой", page.text)
+        self.assertEqual(self.client.get(f"/{code}", headers=self.agent).headers["location"], target)
+        stats = self.client.get(f"/check/{code}/stats")
+        self.assertIn('<strong class="numeric">1</strong>', stats.text)
+        self.assertIn('<strong class="numeric">0</strong>', self.client.get("/check/team-original/stats").text)
+        self.assertEqual(self.client.get("/client-chosen").status_code, 404)
+        self.assertNotIn(target.encode(), app.state.config["db"].read_bytes())
+
+    def test_public_shortening_checks_origin_and_rejects_inactive_and_invalid_destinations(self):
+        data = {"link": "https://example.org/public?x=3#entry"}
+        headers = {"Origin": SHORT_DOMAIN}
+        self.assertEqual(self.client.post("/api/shorten", data=data, headers={"Origin": "https://example.net"}).status_code, 403)
+        denied = self.client.post("/api/shorten", data={"link": "https://127.0.0.1/"}, headers=headers)
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn('role="alert"', denied.text)
+        result = self.client.post("/api/shorten", data=data, headers=headers).headers["location"]
+        code = re.fullmatch(r"/check/([a-f0-9]{12})\?shortened=1", result)[1]
+        pause = self.client.post(f"/admin/links/{code}/state", auth=self.auth,
+                                 data={"active": "0", "csrf": self.csrf}, headers=headers)
+        self.assertEqual(pause.status_code, 303)
+        self.assertEqual(self.client.post("/api/shorten", data=data, headers=headers).status_code, 400)
+        self.assertEqual(self.client.get(f"/{code}").status_code, 410)
 
     def test_smart_creation_reuses_only_the_same_placement_and_encrypts_the_url(self):
         destination = "https://t.me/some_channel?utm_source=story#details"

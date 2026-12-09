@@ -16,6 +16,7 @@ from html import escape
 from ipaddress import ip_address
 from pathlib import Path
 from string import Template
+from time import time
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -67,6 +68,15 @@ ATTENDANCE_TAG = re.compile(r"offline|online")
 CHECKOUT_PATHS = {"/tickets-buy", "/en/tickets-buy"}
 PERIODS = {"7", "30", "90", "365"}
 LOG = logging.getLogger("aelshort")
+ADMIN_USER = "team"
+ADMIN_COOKIE = "aelprod_admin_session"
+ADMIN_SESSION_SECONDS = 12 * 60 * 60
+ADMIN_SESSION = re.compile(r"v1\.([0-9]{1,12})\.[A-Za-z0-9_-]{32}\.[a-f0-9]{64}")
+PUBLIC_LINKS_PER_MINUTE = 60
+
+
+class PublicLinkLimitError(ValueError):
+    pass
 
 
 def configuration():
@@ -83,8 +93,9 @@ def configuration():
         "db": Path(os.environ.get("AELSHORT_DATABASE", ROOT / "data" / "links.sqlite3")),
         "origin": origin,
         "journal_mode": journal_mode,
-        "auth": b"Basic " + base64.b64encode(f"team:{token}".encode()) if token else None,
+        "auth": b"Basic " + base64.b64encode(f"{ADMIN_USER}:{token}".encode()) if token else None,
         "csrf": hmac.new(token.encode(), b"aelprod-admin-form-v1", hashlib.sha256).hexdigest() if token else None,
+        "session_key": hmac.digest(token.encode(), b"aelprod-admin-session-v1", "sha256") if token else None,
     }
 
 
@@ -366,12 +377,16 @@ def request_origin(request):
     return request.app.state.config["origin"]
 
 
-def home(request):
+def home(request, *, address="", error="", status=200):
     mark = (ROOT / "templates" / "aelita-mark.html").read_text(encoding="utf-8")
     host = escape(urlsplit(request_origin(request)).netloc)
     short_hosts = escape(f"{urlsplit(SHORT_DOMAIN).hostname} {AMVERA_HOST}")
-    return page("Короткие ссылки Аэлиты", render("home", mark=mark, host=host, short_hosts=short_hosts), robots="index,follow",
-                scripts='<script defer src="/assets/home.js"></script>')
+    feedback = f'<p class="form-error" role="alert">{escape(error)}</p>' if error else ""
+    body = render("home", mark=mark, host=host, short_hosts=short_hosts,
+                  address=escape(address[:1600]), feedback=feedback)
+    return page("Короткие ссылки Аэлиты", body, status,
+                robots="index,follow" if status == 200 else "noindex,nofollow",
+                scripts='<script defer src="/assets/home.js?v=8"></script>')
 
 
 def privacy(request):
@@ -388,7 +403,10 @@ def verify(request):
                     title="Ссылка не найдена", detail="Проверьте адрес из афиши или сообщения.",
                     target="", action=""), 404)
     is_external = row["kind"] == "external"
-    status = "Внешняя ссылка" if is_external else "Выпущена Аэлитой"
+    is_public = is_external and not row["campaign"] and not row["placement"]
+    status = LINK_KINDS["external"] if is_external else "Выпущена Аэлитой"
+    if is_public:
+        status = "Публичная ссылка"
     if not row["active"]:
         return page("Ссылка отключена", render("result", status=status,
                     title="Ссылка отключена", detail="Команда Аэлиты остановила переход по этой ссылке.",
@@ -398,12 +416,20 @@ def verify(request):
     except (InvalidToken, ValueError):
         return PlainTextResponse("Переход временно недоступен.", status_code=503)
     title = "Внешняя короткая ссылка" if is_external else "Официальная ссылка"
+    if is_public:
+        title = "Короткая ссылка"
+    target = f'<p class="target">{destination}</p>'
+    scripts = ""
+    if request.query_params.get("shortened") == "1":
+        title = "Короткая ссылка готова"
+        target = render("public-share", short=escape(f"{config['origin']}/{code}")) + target
+        scripts = '<script defer src="/assets/copy-link.js"></script>'
     detail = render("result", status=status, title=title,
                     detail="Перед переходом можно сверить адрес назначения.",
-                    target=f'<p class="target">{destination}</p>',
+                    target=target,
                     action=(f'<a class="button" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
                             f'<a href="/check/{code}/stats">Статистика</a>'))
-    return page(title, detail)
+    return page(title, detail, scripts=scripts)
 
 
 def redirect(request):
@@ -421,15 +447,50 @@ def redirect(request):
     return RedirectResponse(destination, status_code=302)
 
 
+def session_signature(key, payload):
+    return hmac.new(key, payload.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def signed_admin_session(key):
+    expires = int(time()) + ADMIN_SESSION_SECONDS
+    payload = f"v1.{expires}.{secrets.token_urlsafe(24)}"
+    return f"{payload}.{session_signature(key, payload)}"
+
+
+def has_admin_session(request):
+    key = request.app.state.config["session_key"]
+    if key is None:
+        return False
+    ticket = request.cookies.get(ADMIN_COOKIE, "")
+    match = ADMIN_SESSION.fullmatch(ticket)
+    if match is None or int(match[1]) <= int(time()):
+        return False
+    payload, signature = ticket.rsplit(".", 1)
+    return hmac.compare_digest(signature, session_signature(key, payload))
+
+
+def login_page(message="", status=200):
+    error = f'<p class="form-error" role="alert">{escape(message)}</p>' if message else ""
+    return page("Вход в кабинет", render("login", username=ADMIN_USER, error=error), status)
+
+
+def admin_unavailable():
+    return page("Кабинет команды", render("result", status="Кабинет команды",
+                title="Вход пока недоступен", detail="Доступ для команды ещё настраивается.",
+                target="", action='<a href="/">Перейти к коротким ссылкам</a>'), 503)
+
+
 def authorize(request):
     expected = request.app.state.config["auth"]
     if expected is None:
         return PlainTextResponse("Кабинет команды пока не настроен.", status_code=503)
     supplied = request.headers.get("authorization", "").encode()
-    if not hmac.compare_digest(supplied, expected):
-        return PlainTextResponse("Вход для команды Аэлиты.", status_code=401,
-                                 headers={"WWW-Authenticate": 'Basic realm="AELITA team", charset="UTF-8"'})
-    return None
+    if hmac.compare_digest(supplied, expected) or has_admin_session(request):
+        return None
+    if "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse("/admin/login", status_code=303)
+    return PlainTextResponse("Вход для команды Аэлиты.", status_code=401,
+                             headers={"WWW-Authenticate": 'Basic realm="AELITA team", charset="UTF-8"'})
 
 
 def chosen_period(request):
@@ -522,28 +583,70 @@ def dashboard(request, error="", code=200, fields=None):
 
 
 def admin(request):
-    denied = authorize(request)
-    return denied if denied is not None else dashboard(request)
+    if authorize(request) is not None:
+        return RedirectResponse("/#link", status_code=303)
+    return dashboard(request)
 
 
-async def checked_form(request):
-    config = request.app.state.config
+async def read_same_origin_form(request):
     if request.headers.get("origin") != request_origin(request):
         raise PermissionError
     if request.headers.get("content-type", "").split(";", 1)[0] != "application/x-www-form-urlencoded":
-        raise ValueError("Ожидалась форма кабинета.")
+        raise ValueError("Отправь данные с помощью формы на сайте.")
     data = bytearray()
     async for chunk in request.stream():
         if len(data) + len(chunk) > 8192:
             raise ValueError("Форма слишком длинная.")
         data.extend(chunk)
-    fields = {key: values[0] for key, values in parse_qs(
+    return {key: values[0] for key, values in parse_qs(
         data.decode("utf-8"), keep_blank_values=True, max_num_fields=12, errors="strict"
     ).items()}
-    csrf = config["csrf"]
+
+
+async def checked_form(request):
+    fields = await read_same_origin_form(request)
+    csrf = request.app.state.config["csrf"]
     if csrf is None or not hmac.compare_digest(fields.get("csrf", "").encode(), csrf.encode()):
         raise PermissionError
     return fields
+
+
+async def admin_login(request):
+    config = request.app.state.config
+    if config["auth"] is None:
+        return admin_unavailable()
+    if request.method in {"GET", "HEAD"}:
+        if has_admin_session(request):
+            return RedirectResponse("/admin/", status_code=303)
+        return login_page()
+    try:
+        fields = await read_same_origin_form(request)
+    except PermissionError:
+        return login_page("Открой страницу входа и отправь форму ещё раз.", 403)
+    except ValueError:
+        return login_page("Проверь логин и пароль.", 400)
+    credentials = f'{fields.get("username", "")}:{fields.get("password", "")}'
+    supplied = b"Basic " + base64.b64encode(credentials.encode())
+    if not hmac.compare_digest(supplied, config["auth"]):
+        return login_page("Неверный логин или пароль.", 403)
+    response = RedirectResponse("/admin/", status_code=303)
+    response.set_cookie(ADMIN_COOKIE, signed_admin_session(config["session_key"]),
+                        max_age=ADMIN_SESSION_SECONDS, path="/admin", httponly=True,
+                        secure=request_origin(request).startswith("https://"), samesite="lax")
+    return response
+
+
+async def admin_logout(request):
+    response = RedirectResponse("/admin/login", status_code=303)
+    if not has_admin_session(request):
+        return response
+    try:
+        await checked_form(request)
+    except (PermissionError, ValueError):
+        return PlainTextResponse("Открой кабинет и повтори выход с его страницы.", status_code=403)
+    response.delete_cookie(ADMIN_COOKIE, path="/admin", httponly=True,
+                           secure=request_origin(request).startswith("https://"), samesite="lax")
+    return response
 
 
 def label(value, field):
@@ -563,29 +666,43 @@ def checked_link_kind(kind, destination):
     return kind
 
 
-def save_link(config, fields):
+def save_link(config, fields, *, public=False):
     destination = approved_destination(fields.get("destination", "").strip())
-    kind = checked_link_kind(fields.get("kind", "aelita"), destination)
-    code = fields.get("code", "").strip()
-    if code and not valid_code(code):
-        raise ValueError("Для кода используй строчные латинские буквы, цифры и дефис.")
-    campaign = label(fields.get("campaign", ""), "Кампания")
-    placement = label(fields.get("placement", ""), "Размещение")
-    channel = fields.get("channel", "")
-    if channel not in CHANNELS:
-        raise ValueError("Выбери канал размещения.")
+    if public:
+        kind, code, campaign, placement, channel = "external", "", "", "", "site"
+    else:
+        kind = checked_link_kind(fields.get("kind", "aelita"), destination)
+        code = fields.get("code", "").strip()
+        if code and not valid_code(code):
+            raise ValueError("Для кода используй строчные латинские буквы, цифры и дефис.")
+        campaign = label(fields.get("campaign", ""), "Кампания")
+        placement = label(fields.get("placement", ""), "Размещение")
+        channel = fields.get("channel", "")
+        if channel not in CHANNELS:
+            raise ValueError("Выбери канал размещения.")
     tag = destination_tag(config, destination)
     with database(config) as conn:
         conn.execute("BEGIN IMMEDIATE")
         same_placement = conn.execute("""
-            SELECT code FROM links
+            SELECT code, active FROM links
             WHERE (destination_tag = ? OR (destination_tag IS NULL AND destination = ?))
               AND campaign = ? AND channel = ? AND placement = ? AND kind = ?
               AND (? = '' OR code = ?)
             ORDER BY active DESC, created_at, code LIMIT 1
         """, (tag, destination, campaign, channel, placement, kind, code, code)).fetchone()
         if same_placement is not None:
+            if public and not same_placement["active"]:
+                raise ValueError("Короткая ссылка на этот адрес отключена.")
             return same_placement["code"], True
+
+        now = datetime.now(timezone.utc)
+        if public:
+            recent = conn.execute("""
+                SELECT COUNT(*) FROM links
+                WHERE campaign = '' AND placement = '' AND created_at >= ?
+            """, ((now - timedelta(minutes=1)).isoformat(),)).fetchone()[0]
+            if recent >= PUBLIC_LINKS_PER_MINUTE:
+                raise PublicLinkLimitError("Сейчас много запросов. Попробуй ещё раз через минуту.")
 
         for _ in range(5):
             new_code = code or secrets.token_hex(6)
@@ -593,12 +710,40 @@ def save_link(config, fields):
             result = conn.execute("""
                 INSERT INTO links (code, destination, destination_tag, campaign, channel, placement, kind, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO NOTHING
-            """, (new_code, ciphertext, tag, campaign, channel, placement, kind, datetime.now(timezone.utc).isoformat()))
+            """, (new_code, ciphertext, tag, campaign, channel, placement, kind, now.isoformat()))
             if result.rowcount:
                 return new_code, False
             if code:
                 break
-    raise ValueError("Этот код занят. Укажи другой код.")
+    raise ValueError("Не удалось подобрать короткий код. Попробуй ещё раз." if public else
+                     "Этот код занят. Укажи другой код.")
+
+
+async def shorten(request):
+    address = ""
+    try:
+        fields = await read_same_origin_form(request)
+        address = fields.get("link", "").strip()
+        code = checked_code(address, request_origin(request))
+        if code:
+            return RedirectResponse(f"/check/{code}?shortened=1", status_code=303)
+        destination = address
+        if not re.match(r"[a-z][a-z0-9+.-]*://", destination, re.I):
+            destination = f"https://{destination}"
+        code, _ = await run_in_threadpool(save_link, request.app.state.config,
+                                          {"destination": destination}, public=True)
+    except PermissionError:
+        return home(request, error="Открой главную страницу и отправь форму ещё раз.", status=403)
+    except PublicLinkLimitError as error:
+        response = home(request, address=address, error=str(error), status=429)
+        response.headers["Retry-After"] = "60"
+        return response
+    except ValueError as error:
+        return home(request, address=address, error=str(error), status=400)
+    except sqlite3.Error:
+        LOG.warning("Выпуск публичной ссылки временно недоступен")
+        return home(request, address=address, error="Сервис временно недоступен. Попробуй ещё раз.", status=503)
+    return RedirectResponse(f"/check/{code}?shortened=1", status_code=303)
 
 
 def known_links(config, value):
@@ -727,7 +872,9 @@ def health(request):
 
 async def headers(request, call_next):
     response = await call_next(request)
-    response.headers["Referrer-Policy"] = "no-referrer"
+    path = request.url.path
+    form_page = path in {"/", "/api/shorten"} or path.startswith("/admin/")
+    response.headers["Referrer-Policy"] = "same-origin" if form_page else "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     response.headers["Content-Security-Policy"] = (
@@ -746,11 +893,14 @@ app = Starlette(
     routes=[
         Route("/", home),
         Route("/privacy", privacy),
+        Route("/api/shorten", shorten, methods=["POST"]),
         Route("/check", verify),
         Route("/check/{code}", verify),
         Route("/check/{code}/stats", link_stats),
         Route("/admin", lambda request: RedirectResponse("/admin/")),
         Route("/admin/", admin),
+        Route("/admin/login", admin_login, methods=["GET", "POST"]),
+        Route("/admin/logout", admin_logout, methods=["POST"]),
         Route("/admin/matches", admin_matches, methods=["POST"]),
         Route("/admin/links", admin_change, methods=["POST"]),
         Route("/admin/links/{code}/state", admin_change, methods=["POST"]),

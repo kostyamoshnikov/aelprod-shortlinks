@@ -35,13 +35,12 @@ function entry() {
     URL,
     document: { querySelector(selector) { return elements[selector]; } },
     window: {
-      location: { hostname: "aelprod.ru", assign(path) { state.path = path; } },
+      location: { hostname: "aelprod.ru" },
       addEventListener() {},
     },
-    sessionStorage: { setItem(key, value) { state[key] = value; } },
   });
   return {
-    field, shorten, verify, state,
+    field, form, shorten, verify, state,
     enter(value) { field.value = value; fieldEvents.input(); },
     submit() { formEvents.submit({ preventDefault() { state.prevented = true; } }); },
   };
@@ -52,32 +51,33 @@ test("short codes and issued URLs retain the ordinary verification submit", () =
     const ui = entry();
     ui.enter(address);
     assert.equal(ui.verify.disabled, false);
-    assert.equal(ui.shorten.type, "button");
+    assert.equal(ui.shorten.disabled, true);
+    assert.equal(ui.form.action, "/check");
+    assert.equal(ui.form.method, "get");
     ui.submit();
     assert.deepEqual(ui.state, {});
   }
 });
 
-test("external URL submits to the authenticated cabinet and retains query and fragment", () => {
+test("external URL posts to the public form and retains query and fragment", () => {
   const ui = entry();
   const destination = "https://t.me/aelita_production?start=campaign%2B1#post";
   ui.enter(destination);
   assert.equal(ui.shorten.disabled, false);
-  assert.equal(ui.shorten.type, "submit");
   assert.equal(ui.verify.disabled, true);
+  assert.equal(ui.form.action, "/api/shorten");
+  assert.equal(ui.form.method, "post");
+  assert.equal(ui.field.value, destination);
   ui.submit();
-  assert.deepEqual(ui.state, {
-    prevented: true,
-    "aelprod:pending-destination": destination,
-    path: "/admin/",
-  });
+  assert.deepEqual(ui.state, {});
 });
 
-test("an external address without a scheme defaults to HTTPS", () => {
+test("an external address without a scheme still uses the public form", () => {
   const ui = entry();
   ui.enter("vk.com/video-1_2?list=test");
   ui.submit();
-  assert.equal(ui.state["aelprod:pending-destination"], "https://vk.com/video-1_2?list=test");
+  assert.equal(ui.form.action, "/api/shorten");
+  assert.equal(ui.field.value, "vk.com/video-1_2?list=test");
 });
 
 test("invalid addresses never get submitted in the public verification query", () => {

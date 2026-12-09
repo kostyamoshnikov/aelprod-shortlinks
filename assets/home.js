@@ -27,30 +27,18 @@ function linkAction() {
 
 function updateAction() {
   addressField.setCustomValidity("");
-  const canShorten = Boolean(linkAction()?.destination);
-  shortenButton.type = canShorten ? "submit" : "button";
-  shortenButton.hidden = shortenButton.disabled = !canShorten;
-  verifyButton.hidden = verifyButton.disabled = canShorten;
+  const isShortLink = Boolean(linkAction()?.verify);
+  shortenButton.hidden = shortenButton.disabled = isShortLink;
+  verifyButton.hidden = verifyButton.disabled = !isShortLink;
+  linkForm.action = isShortLink ? "/check" : "/api/shorten";
+  linkForm.method = isShortLink ? "get" : "post";
 }
 
 linkForm.addEventListener("submit", (event) => {
-  const action = linkAction();
-  if (action?.verify) return;
+  if (linkAction()) return;
   event.preventDefault();
-  if (!action) {
-    addressField.setCustomValidity("Вставьте адрес страницы или короткую ссылку Аэлиты.");
-    addressField.reportValidity();
-    return;
-  }
-
-  try {
-    sessionStorage.setItem("aelprod:pending-destination", action.destination);
-  } catch {
-    addressField.setCustomValidity("Откройте кабинет команды и вставьте адрес там.");
-    addressField.reportValidity();
-    return;
-  }
-  window.location.assign("/admin/");
+  addressField.setCustomValidity("Вставьте адрес страницы или короткую ссылку Аэлиты.");
+  addressField.reportValidity();
 });
 
 addressField.addEventListener("input", updateAction);
