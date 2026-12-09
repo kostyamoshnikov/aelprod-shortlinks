@@ -1,6 +1,11 @@
-<label for="public-short-url">Короткая ссылка</label>
-<div class="check-actions">
-  <input id="public-short-url" type="text" value="$short" readonly spellcheck="false">
-  <button id="copy-public-link" type="button" hidden>Скопировать</button>
+<div class="share-card">
+  <label for="public-short-url">Короткий адрес</label>
+  <div class="share-row">
+    <input id="public-short-url" type="text" value="$short" readonly spellcheck="false">
+    <div class="share-actions">
+      <button id="copy-public-link" type="button" hidden>Скопировать</button>
+      <button id="share-public-link" class="secondary" type="button" hidden>Поделиться</button>
+    </div>
+  </div>
+  <output id="public-copy-feedback" aria-live="polite"></output>
 </div>
-<output id="public-copy-feedback" aria-live="polite"></output>

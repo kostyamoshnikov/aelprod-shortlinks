@@ -335,6 +335,8 @@ def checked_code(value, origin):
     if f"{parts.scheme}://{parts.netloc.lower()}" not in (SHORT_DOMAIN, AMVERA_ORIGIN, origin):
         return None
     code = parts.path.strip("/")
+    if code.startswith("check/"):
+        code = code.removeprefix("check/").removesuffix("/stats")
     return code if valid_code(code) else None
 
 
@@ -388,14 +390,14 @@ def request_origin(request):
 
 def home(request, *, address="", error="", status=200):
     mark = (ROOT / "templates" / "aelita-mark.html").read_text(encoding="utf-8")
-    host = escape(urlsplit(request_origin(request)).netloc)
     short_hosts = escape(f"{urlsplit(SHORT_DOMAIN).hostname} {AMVERA_HOST}")
-    feedback = f'<p class="form-error" role="alert">{escape(error)}</p>' if error else ""
-    body = render("home", mark=mark, host=host, short_hosts=short_hosts,
-                  address=escape(address[:1600]), feedback=feedback)
+    feedback_attributes = ' role="alert" data-state="error"' if error else ' role="status"'
+    body = render("home", mark=mark, short_hosts=short_hosts, address=escape(address[:1600]),
+                  feedback=escape(error), feedback_attributes=feedback_attributes,
+                  invalid=' aria-invalid="true"' if error and status == 400 else "")
     return page("Короткие ссылки Аэлиты", body, status,
                 robots="index,follow" if status == 200 else "noindex,nofollow",
-                scripts='<script defer src="/assets/home.js?v=8"></script>')
+                scripts='<script defer src="/assets/home.js?v=10"></script>')
 
 
 def privacy(request):
@@ -409,7 +411,7 @@ def verify(request):
     row = lookup(config, code) if code else None
     if row is None:
         return page("Ссылка не найдена", render("result", status="Проверка ссылки",
-                    title="Ссылка не найдена", detail="Проверьте адрес из афиши или сообщения.",
+                    title="Ссылка не найдена", detail="Сверьте короткий адрес или код.",
                     target="", action=""), 404)
     is_external = row["kind"] == "external"
     is_public = is_public_link(row)
@@ -421,30 +423,26 @@ def verify(request):
                     title="Ссылка отключена", detail="Команда Аэлиты остановила переход по этой ссылке.",
                     target="", action=f'<a href="/check/{code}/stats">Статистика</a>'), 410)
     try:
-        destination = escape(approved_destination(stored_destination(config, row)))
+        destination = approved_destination(stored_destination(config, row))
     except (InvalidToken, ValueError):
         return PlainTextResponse("Переход временно недоступен.", status_code=503)
     title = "Внешняя короткая ссылка" if is_external else "Официальная ссылка"
     if is_public:
         title = "Короткая ссылка"
-    target = f'<p class="target">{destination}</p>'
-    scripts = ""
-    if request.query_params.get("shortened") == "1":
+    created = request.query_params.get("shortened") == "1"
+    if created:
         title = "Короткая ссылка готова"
-        share_code = row["short_code"] or code
-        target = render("public-share", short=escape(f"{config['origin']}/{share_code}")) + target
-        scripts = '<script defer src="/assets/copy-link.js?v=9"></script>'
-    action = (f'<a class="button" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
+    share_code = row["short_code"] or code
+    target = render("public-share", short=escape(f"{config['origin']}/{share_code}"))
+    target += render("destination", address=escape(destination),
+                     host=escape(urlsplit(destination).netloc), expanded="" if created else " open")
+    action = (f'<a class="button secondary" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
               f'<a href="/check/{code}/stats">Статистика</a>')
-    if row["short_code"] and code != row["short_code"]:
-        action += f'<a href="/check/{row["short_code"]}?shortened=1">Короткий вариант</a>'
-    elif is_public and len(code) > SHORT_CODE_LENGTH:
+    if is_public and not row["short_code"] and len(code) > SHORT_CODE_LENGTH:
         action += (f'<form action="/api/shorten" method="post"><input type="hidden" name="link" value="{code}">'
                    '<button class="secondary" type="submit">Сделать короче</button></form>')
-    detail = render("result", status=status, title=title,
-                    detail="Перед переходом можно сверить адрес назначения.",
-                    target=target, action=action)
-    return page(title, detail, scripts=scripts)
+    detail = render("result", status=status, title=title, detail="", target=target, action=action)
+    return page(title, detail, scripts='<script defer src="/assets/copy-link.js?v=10"></script>')
 
 
 def redirect(request):

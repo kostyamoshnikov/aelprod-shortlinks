@@ -213,6 +213,12 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("Короткая ссылка готова", page.text)
         self.assertIn(f'value="{SHORT_DOMAIN}/{code}"', page.text)
         self.assertNotIn("Выпущена Аэлитой", page.text)
+        self.assertIn('<details class="destination">', page.text)
+        for pasted in (f"{SHORT_DOMAIN}{result}", f"{AMVERA_ORIGIN}/check/{code}/stats"):
+            verified = self.client.get("/check", params={"link": pasted})
+            self.assertEqual(verified.status_code, 200)
+            self.assertIn(f'value="{SHORT_DOMAIN}/{code}"', verified.text)
+            self.assertIn('<details class="destination" open>', verified.text)
         self.assertEqual(self.client.get(f"/{code}", headers=self.agent).headers["location"], target)
         stats = self.client.get(f"/check/{code}/stats")
         self.assertIn('<strong class="numeric">1</strong>', stats.text)
@@ -251,6 +257,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.client.post("/api/shorten", data=form, headers=headers).headers["location"], compact)
         self.assertEqual(self.client.post("/api/shorten", data={"link": old}, headers=headers).headers["location"], compact)
         self.assertIn(f'value="{SHORT_DOMAIN}/{alias}"', self.client.get(original).text)
+        self.assertIn(f'value="{SHORT_DOMAIN}/{alias}"', self.client.get(f"/check/{old}").text)
         self.assertEqual(self.client.get(f"/{alias}", headers=self.agent).headers["location"], destination)
         for code in (old, alias):
             self.assertIn('<strong class="numeric">2</strong>', self.client.get(f"/check/{code}/stats").text)
