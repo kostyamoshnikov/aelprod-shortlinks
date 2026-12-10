@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet, InvalidToken
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -437,6 +438,7 @@ def verify(request):
     target += render("destination", address=escape(destination),
                      host=escape(urlsplit(destination).netloc), expanded="" if created else " open")
     action = (f'<a class="button secondary" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
+              f'<a href="{escape(destination)}" rel="noreferrer">Открыть напрямую</a>'
               f'<a href="/check/{code}/stats">Статистика</a>')
     if is_public and not row["short_code"] and len(code) > SHORT_CODE_LENGTH:
         action += (f'<form action="/api/shorten" method="post"><input type="hidden" name="link" value="{code}">'
@@ -455,9 +457,8 @@ def redirect(request):
         destination = approved_destination(stored_destination(config, row))
     except (InvalidToken, ValueError):
         return PlainTextResponse("Переход временно недоступен.", status_code=503)
-    if click_counts(request):
-        add_click(config, row["code"])
-    return RedirectResponse(destination, status_code=302)
+    count = BackgroundTask(add_click, config, row["code"]) if click_counts(request) else None
+    return RedirectResponse(destination, status_code=302, background=count)
 
 
 def session_signature(key, payload):

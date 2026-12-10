@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from html import escape
 from pathlib import Path
 from unittest.mock import patch
 
@@ -61,12 +62,33 @@ class ServiceTest(unittest.TestCase):
                                  data={"active": "0", "csrf": self.csrf}, headers={"Origin": SHORT_DOMAIN})
         self.assertEqual(pause.status_code, 303)
         self.assertEqual(self.client.get("/od-tg", headers=self.agent).status_code, 410)
-        self.assertEqual(self.client.get("/check/od-tg").status_code, 410)
+        paused = self.client.get("/check/od-tg")
+        self.assertEqual(paused.status_code, 410)
+        self.assertNotIn("Открыть напрямую", paused.text)
+        self.assertNotIn("razgovor-o-kino-oderzhimost", paused.text)
         report = self.client.get("/admin/clicks.csv?days=7", auth=self.auth)
         rows = list(csv.DictReader(io.StringIO(report.content.decode("utf-8-sig")), delimiter=";"))
         self.assertEqual(len(rows), 2)
         self.assertEqual({row["Канал"]: row["Переходы"] for row in rows},
                          {"Telegram": "1", "Афиша / печатный QR": "1"})
+
+    def test_redirect_headers_are_sent_before_click_is_recorded(self):
+        self.assertEqual(self.create().status_code, 303)
+        events = []
+
+        async def observed_app(scope, receive, send):
+            async def observe_send(message):
+                await send(message)
+                if message["type"] == "http.response.start":
+                    events.append(message["status"])
+
+            await app(scope, receive, observe_send)
+
+        client = TestClient(observed_app, base_url=SHORT_DOMAIN, follow_redirects=False)
+        self.addCleanup(client.close)
+        with patch("service.add_click", side_effect=lambda config, code: events.append(code)):
+            self.assertEqual(client.get("/od-tg", headers=self.agent).status_code, 302)
+        self.assertEqual(events, [302, "od-tg"])
 
     def test_amvera_keeps_links_and_clicks_when_switching_journal_mode(self):
         self.assertEqual(self.create().status_code, 303)
@@ -349,6 +371,9 @@ class ServiceTest(unittest.TestCase):
                 check = self.client.get(f"/check/{code}")
                 self.assertEqual(check.status_code, 200)
                 self.assertIn("Перейти по ссылке", check.text)
+                direct = f'href="{escape(canonical or destination)}" rel="noreferrer">Открыть напрямую</a>'
+                self.assertIn(direct, check.text)
+                self.assertIn(direct, self.client.get(f"/check/{code}?shortened=1").text)
                 hit = self.client.get(f"/{code}", headers=self.agent)
                 self.assertEqual(hit.status_code, 302)
                 self.assertEqual(hit.headers["location"], canonical or destination)
