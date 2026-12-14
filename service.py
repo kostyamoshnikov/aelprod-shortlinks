@@ -321,11 +321,11 @@ def aelita_destination(parts):
                        urlencode([(key, vals[0]) for key, vals in query.items()]), ""))
 
 
-def checked_code(value, origin):
+def checked_code(value, origin, *, allow_query=True):
     raw = value.strip()
     if valid_code(raw):
         return raw
-    if not raw or len(raw) > 1024:
+    if not raw or len(raw) > 1600:
         return None
     if raw.lower().startswith(("aelprod.ru/", f"{AMVERA_HOST}/")):
         raw = "https://" + raw
@@ -333,9 +333,19 @@ def checked_code(value, origin):
         parts = urlsplit(raw)
     except ValueError:
         return None
-    if f"{parts.scheme}://{parts.netloc.lower()}" not in (SHORT_DOMAIN, AMVERA_ORIGIN, origin):
+    authority = parts.netloc.lower().removesuffix(".")
+    if parts.scheme not in {"https", "http"} or (
+        authority not in {"aelprod.ru", AMVERA_HOST} and f"{parts.scheme}://{authority}" != origin
+    ):
         return None
     code = parts.path.strip("/")
+    if code == "check" and allow_query:
+        # Decode one level of a copied verification page, with the same host checks.
+        try:
+            candidate = parse_qs(parts.query, max_num_fields=8).get("link", [""])[0]
+        except ValueError:
+            return None
+        return checked_code(candidate, origin, allow_query=False)
     if code.startswith("check/"):
         code = code.removeprefix("check/").removesuffix("/stats")
     return code if valid_code(code) else None
@@ -401,6 +411,15 @@ def home(request, *, address="", error="", status=200):
                 scripts='<script defer src="/assets/home.js?v=10"></script>')
 
 
+def utm_builder(request):
+    return page("Генератор UTM-меток", render("utm", fields=render("utm-fields")),
+                scripts='<script defer src="/assets/utm.js?v=12"></script>')
+
+
+QR_SCRIPTS = ('<script defer src="/assets/qrcode.js"></script>'
+              '<script defer src="/assets/qr.js?v=12"></script>')
+
+
 def privacy(request):
     return page("Статистика и данные", render("privacy"))
 
@@ -434,7 +453,7 @@ def verify(request):
     if created:
         title = "Короткая ссылка готова"
     share_code = row["short_code"] or code
-    target = render("public-share", short=escape(f"{config['origin']}/{share_code}"))
+    target = render("public-share", share_code=escape(share_code), short=escape(f"{config['origin']}/{share_code}"))
     target += render("destination", address=escape(destination),
                      host=escape(urlsplit(destination).netloc), expanded="" if created else " open")
     action = (f'<a class="button secondary" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
@@ -444,13 +463,16 @@ def verify(request):
         action += (f'<form action="/api/shorten" method="post"><input type="hidden" name="link" value="{code}">'
                    '<button class="secondary" type="submit">Сделать короче</button></form>')
     detail = render("result", status=status, title=title, detail="", target=target, action=action)
-    return page(title, detail, scripts='<script defer src="/assets/copy-link.js?v=10"></script>')
+    return page(title, detail + render("qr"), scripts=QR_SCRIPTS + '<script defer src="/assets/copy-link.js?v=10"></script>')
 
 
 def redirect(request):
     config = request.app.state.config
     code = request.path_params["code"]
     row = lookup(config, code)
+    # An existing /utm short code must keep its destination and counter.
+    if code == "utm" and row is None:
+        return RedirectResponse("/utm/", status_code=307)
     if row is None or not row["active"]:
         return verify(request)
     try:
@@ -541,15 +563,54 @@ def link_stats(request):
                 days=days, periods=period_options(days), clicks=row["clicks"]))
 
 
-def stats(config, days):
+def report_filters(request):
+    params = request.query_params
+    filters = {}
+    search = params.get("q", "").strip()[:100]
+    if search:
+        filters["q"] = search
+    if params.get("channel") in CHANNELS:
+        filters["channel"] = params["channel"]
+    if params.get("state") in {"0", "1"}:
+        filters["state"] = params["state"]
+    return filters
+
+
+def report_where(conn, filters):
+    clauses, args = [], []
+    if "channel" in filters:
+        clauses.append("l.channel = ?")
+        args.append(filters["channel"])
+    if "state" in filters:
+        clauses.append("l.active = ?")
+        args.append(int(filters["state"]))
+    if "q" in filters:
+        # SQLite lower() does not fold Cyrillic. Match literal text, including % and _.
+        conn.create_function("fold", 1, str.casefold)
+        clauses.append("instr(fold(l.code || ' ' || coalesce(l.short_code,'') || ' ' || l.campaign || ' ' || l.placement), ?) > 0")
+        args.append((checked_code(filters["q"], SHORT_DOMAIN) or filters["q"]).casefold())
+    return " AND ".join(clauses) or "1", args
+
+
+def filter_options(options, current, title):
+    return f'<option value="">{title}</option>' + "".join(
+        f'<option value="{key}"{" selected" if key == current else ""}>{escape(value)}</option>'
+        for key, value in options.items()
+    )
+
+
+def stats(config, days, filters):
     with database(config) as conn:
-        return conn.execute("""
-            SELECT l.*, COALESCE(SUM(d.total), 0) AS clicks
+        where, args = report_where(conn, filters)
+        return conn.execute(f"""
+            SELECT l.code, l.short_code, l.kind, l.campaign, l.channel, l.placement, l.active,
+                   COALESCE(SUM(d.total), 0) AS clicks
             FROM links l
             LEFT JOIN daily_clicks d ON d.code = l.code AND d.day >= ?
+            WHERE {where}
             GROUP BY l.code
             ORDER BY l.created_at DESC, l.code
-        """, (cutoff(days),)).fetchall()
+        """, (cutoff(days), *args)).fetchall()
 
 
 def dashboard(request, error="", code=200, fields=None):
@@ -557,7 +618,9 @@ def dashboard(request, error="", code=200, fields=None):
     origin = request_origin(request)
     host = urlsplit(origin).netloc
     days = chosen_period(request)
-    rows = stats(config, int(days))
+    filters = report_filters(request)
+    report_query = escape(urlencode({"days": days, **filters}))
+    rows = stats(config, int(days), filters)
     fields = fields or {}
     channels = "".join(
         f'<option value="{key}"{" selected" if fields.get("channel") == key else ""}>{escape(label)}</option>'
@@ -567,8 +630,13 @@ def dashboard(request, error="", code=200, fields=None):
         f'<option value="{kind}"{" selected" if fields.get("kind", "aelita") == kind else ""}>{title}</option>'
         for kind, title in LINK_KINDS.items()
     )
-    table = "".join(render("row", code=row["code"], url=escape(f'{origin}/{row["code"]}'),
-                           short=escape(f'{host}/{row["code"]}'),
+
+    def render_row(row):
+        share_code = row["short_code"] or row["code"]
+        return render("row", code=escape(row["code"]), share_code=escape(share_code),
+                           url=escape(f"{origin}/{share_code}"), short=escape(f"{host}/{share_code}"),
+                           alias=f'<span class="muted cell-detail">Также {escape(row["code"])}</span>' if row["short_code"] else "",
+                           report_query=report_query,
                            campaign=escape(row["campaign"]), placement=escape(row["placement"]),
                            channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"], days=days,
                            link_kind=LINK_KINDS[row["kind"]],
@@ -576,29 +644,40 @@ def dashboard(request, error="", code=200, fields=None):
                            next_kind="aelita" if row["kind"] == "external" else "external",
                            state="Работает" if row["active"] else "Отключена",
                            toggle="Отключить" if row["active"] else "Включить",
-                           next_state=int(not row["active"]), csrf=config["csrf"]) for row in rows)
+                           disabled="" if row["active"] else " disabled",
+                           next_state=int(not row["active"]), csrf=config["csrf"])
+
+    table = "".join(map(render_row, rows))
     failure = f'<p class="form-error" role="alert">{escape(error)}</p>' if error else ""
     issued_code = request.query_params.get("issued", "")
     issued = lookup(config, issued_code) if valid_code(issued_code) else None
     summary = ""
     if issued is not None:
         label_text = "Найдена готовая ссылка" if request.query_params.get("reused") == "1" else "Ссылка выпущена"
-        short_url = escape(f"{origin}/{issued_code}")
+        short_url = escape(f"{origin}/{issued['short_code'] or issued_code}")
         state = " <span class=\"muted\">Ссылка отключена</span>" if not issued["active"] else ""
         summary = (f'<p role="status"><strong>{label_text}.</strong> '
-                   f'<a href="/check/{issued_code}">{short_url}</a>{state}</p>'
-                   f'<button class="secondary copy" type="button" data-url="{short_url}">Копировать</button>')
+                   f'<a href="/check/{issued_code}">{short_url}</a>{state}</p>')
+        if issued["active"]:
+            summary += f'<button class="secondary copy" type="button" data-url="{short_url}">Копировать</button>'
     body = render("admin", channels=channels, table=table, periods=period_options(days), days=days, kinds=kinds,
                   csrf=config["csrf"], clicks=sum(row["clicks"] for row in rows), count=len(rows),
-                  error=failure, issued=summary,
-                  empty='<p class="empty">Выпусти первую ссылку для конкретного размещения.</p>' if not rows else "",
+                  error=failure, issued=summary, qr=render("qr"), utm_fields=render("utm-fields"),
+                  report_query=report_query, search=escape(filters.get("q", "")),
+                  channel_filters=filter_options(CHANNELS, filters.get("channel"), "Все каналы"),
+                  state_filters=filter_options({"1": "Работает", "0": "Отключена"}, filters.get("state"), "Все статусы"),
+                  filter_inputs="".join(f'<input type="hidden" name="{key}" value="{escape(value)}">' for key, value in filters.items()),
+                  empty=('<p class="empty">По этим условиям ссылок нет.</p>' if filters else
+                         '<p class="empty">Выпусти первую ссылку для конкретного размещения.</p>') if not rows else "",
                   **{field: escape(fields.get(field, "")) for field in ("destination", "campaign", "placement", "code")})
-    return page("Кабинет команды", body, code, scripts='<script defer src="/assets/qrcode.js"></script><script defer src="/assets/admin.js"></script>')
+    return page("Кабинет команды", body, code, scripts=QR_SCRIPTS +
+                '<script defer src="/assets/admin.js?v=12"></script><script defer src="/assets/utm.js?v=12"></script>')
 
 
 def admin(request):
     if authorize(request) is not None:
-        return RedirectResponse("/#link", status_code=303)
+        target = "/admin/login" if request.app.state.config["auth"] else "/#link"
+        return RedirectResponse(target, status_code=303)
     return dashboard(request)
 
 
@@ -716,11 +795,16 @@ def shorten_existing_code(config, code):
 
 def save_link(config, fields, *, public=False):
     destination = approved_destination(fields.get("destination", "").strip())
+    # Reject addresses that would be unreadable by the redirect handler after encoding.
+    if len(destination) > 1600:
+        raise ValueError("После кодирования адрес длиннее 1600 знаков. Сократите параметры.")
     if public:
         kind, code, campaign, placement, channel = "external", "", "", "", "site"
     else:
         kind = checked_link_kind(fields.get("kind", "aelita"), destination)
         code = fields.get("code", "").strip()
+        if code == "utm" and lookup(config, code) is None:
+            raise ValueError("Код utm занят генератором меток. Выберите другой код.")
         if code and not valid_code(code):
             raise ValueError("Для кода используй строчные латинские буквы, цифры и дефис.")
         campaign = label(fields.get("campaign", ""), "Кампания")
@@ -797,7 +881,7 @@ def known_links(config, value):
     destination = approved_destination(value.strip())
     with database(config) as conn:
         rows = conn.execute("""
-            SELECT code, active, campaign, channel, placement, kind FROM links
+            SELECT COALESCE(short_code, code) AS code, active, campaign, channel, placement, kind FROM links
             WHERE destination_tag = ? OR (destination_tag IS NULL AND destination = ?)
             ORDER BY active DESC, created_at DESC, code LIMIT 10
         """, (destination_tag(config, destination), destination)).fetchall()
@@ -856,7 +940,12 @@ async def admin_link_kind(request):
         return await run_in_threadpool(dashboard, request, str(error), 400)
     if not changed:
         return PlainTextResponse("Ссылка не найдена.", status_code=404)
-    return RedirectResponse(f"/admin/?days={chosen_period(request)}", status_code=303)
+    return back_to_report(request)
+
+
+def back_to_report(request):
+    query = urlencode({"days": chosen_period(request), **report_filters(request)})
+    return RedirectResponse(f"/admin/?{query}#report-heading", status_code=303)
 
 
 async def admin_change(request):
@@ -870,7 +959,10 @@ async def admin_change(request):
         code = request.path_params.get("code")
         if code is None:
             issued_code, reused = await run_in_threadpool(save_link, config, fields)
-            return RedirectResponse(f"/admin/?issued={issued_code}&reused={int(reused)}", status_code=303)
+            query = {"issued": issued_code, "reused": int(reused)}
+            if "days" in request.query_params:
+                query.update(days=chosen_period(request), **report_filters(request))
+            return RedirectResponse("/admin/?" + urlencode(query), status_code=303)
         else:
             new_state = fields.get("active")
             if not valid_code(code) or new_state not in ("0", "1"):
@@ -881,7 +973,7 @@ async def admin_change(request):
         return PlainTextResponse("Открой кабинет и повтори действие с его страницы.", status_code=403)
     except ValueError as error:
         return await run_in_threadpool(dashboard, request, str(error), 400, fields)
-    return RedirectResponse("/admin/", status_code=303)
+    return back_to_report(request)
 
 
 def csv_cell(text):
@@ -899,11 +991,12 @@ def csv_report(request):
     writer = csv.writer(output, delimiter=";")
     writer.writerow(["Дата (МСК)", "Ссылка", "Кампания", "Канал", "Размещение", "Переходы"])
     with database(config) as conn:
-        rows = conn.execute("""
-            SELECT d.day, d.total, l.code, l.campaign, l.channel, l.placement
+        where, args = report_where(conn, report_filters(request))
+        rows = conn.execute(f"""
+            SELECT d.day, d.total, COALESCE(l.short_code, l.code) AS code, l.campaign, l.channel, l.placement
             FROM daily_clicks d JOIN links l ON l.code = d.code
-            WHERE d.day >= ? ORDER BY d.day DESC, l.code
-        """, (begin,))
+            WHERE d.day >= ? AND {where} ORDER BY d.day DESC, l.code
+        """, (begin, *args))
         for row in rows:
             writer.writerow([row["day"], f'{origin}/{row["code"]}', csv_cell(row["campaign"]),
                              CHANNELS[row["channel"]], csv_cell(row["placement"]), row["total"]])
@@ -920,7 +1013,7 @@ def health(request):
 async def headers(request, call_next):
     response = await call_next(request)
     path = request.url.path
-    form_page = path in {"/", "/check", "/api/shorten"} or path.startswith(("/admin/", "/check/"))
+    form_page = path in {"/", "/check", "/utm/", "/api/shorten"} or path.startswith(("/admin/", "/check/"))
     response.headers["Referrer-Policy"] = "same-origin" if form_page else "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
@@ -940,6 +1033,7 @@ app = Starlette(
     routes=[
         Route("/", home),
         Route("/privacy", privacy),
+        Route("/utm/", utm_builder),
         Route("/api/shorten", shorten, methods=["POST"]),
         Route("/check", verify),
         Route("/check/{code}", verify),

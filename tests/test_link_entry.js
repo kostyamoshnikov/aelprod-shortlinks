@@ -138,3 +138,47 @@ test("the compact address is shown without HTTPS and copied with it", async () =
   await onShare();
   assert.equal(shared, fullAddress);
 });
+
+const utm = require("../assets/utm.js");
+const values = {utm_source:"telegram", utm_medium:"social", utm_campaign:"Кино 20"};
+
+test("UTM builder preserves checkout options and replaces all copies of existing tags", () => {
+  for (const attendance of ["online","offline"]) {
+    const base = "https://aelita-production.ru/tickets-buy/?performance=oderzhimost-2026-12-20" +
+      "&attendance=" + attendance + "&clckid=dd7a1480&utm_source=old&UTM_SOURCE=stale&utm_term=old";
+    const out = new URL(utm.build(base, values));
+    assert.deepEqual([...out.searchParams], [
+      ["performance","oderzhimost-2026-12-20"],["attendance",attendance],["clckid","dd7a1480"],
+      ["utm_source","telegram"],["utm_medium","social"],["utm_campaign","Кино_20"],
+    ]);
+    assert.equal(utm.build(out.href,values),out.href);
+    assert.equal(utm.parse(out.href).tags.utm_campaign,"Кино_20");
+  }
+});
+
+test("UTM builder retains external path, query encoding and fragment", () => {
+  const out = utm.build("example.org/path?v=a%20b&x=%2B&v=3#page",{
+    ...values, utm_campaign:"kino", utm_content:"post 2", utm_term:"t-1",
+  });
+  assert.equal(out, "https://example.org/path?v=a%20b&x=%2B&v=3&utm_source=telegram&utm_medium=social&utm_campaign=kino&utm_content=post_2&utm_term=t-1#page");
+});
+
+test("UTM builder offers five channels without sending to a server", () => {
+  for (const key of ["telegram","vk","email","print","partner"]) {
+    const [source, medium] = utm.presets[key];
+    const out = utm.build("aelita-production.ru", {...values,utm_source:source,utm_medium:medium});
+    assert.ok(out.includes("utm_source="+source+"&utm_medium="+medium));
+  }
+});
+
+test("UTM builder rejects malformed input and invalid ticket combinations", () => {
+  for (const url of ["https://aelprod.ru/x","https://aelita-production.ru/admin/",
+                     "http://aelita-production.ru","https://aelita-production.ru/tickets-buy/?attendance=online",
+                     "https://aelita-production.ru/?performance=test", "https://user:pass@example.org",
+                     "ftp://example.org","https://example.org/"+ "a".repeat(1550)]) {
+    assert.throws(() => utm.build(url, values));
+  }
+  for (const campaign of ["", "a?".repeat(20), "a".repeat(121)]) {
+    assert.throws(() => utm.build("https://example.org", {...values,utm_campaign:campaign}));
+  }
+});

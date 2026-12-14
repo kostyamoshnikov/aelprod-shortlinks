@@ -1,0 +1,32 @@
+<div id="utm-fields">
+  <div class="presets" role="group" aria-label="Шаблоны каналов">
+    <button class="secondary" type="button" data-channel="telegram">Telegram</button>
+    <button class="secondary" type="button" data-channel="vk">ВКонтакте</button>
+    <button class="secondary" type="button" data-channel="email">Рассылка</button>
+    <button class="secondary" type="button" data-channel="print">Афиша</button>
+    <button class="secondary" type="button" data-channel="partner">Партнёр</button>
+  </div>
+  <div class="utm-grid">
+    <label>Источник <small>utm_source</small>
+      <input id="utm_source" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120" placeholder="telegram">
+    </label>
+    <label>Тип трафика <small>utm_medium</small>
+      <input id="utm_medium" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120" placeholder="social">
+    </label>
+    <label class="full">Кампания <small>utm_campaign</small>
+      <input id="utm_campaign" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120" placeholder="oderzhimost">
+    </label>
+  </div>
+  <details id="utm-extra">
+    <summary>Вариант объявления и ключевое слово</summary>
+    <div class="utm-grid">
+      <label>Вариант <small>utm_content</small>
+        <input id="utm_content" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120" placeholder="post_01">
+      </label>
+      <label>Ключевое слово <small>utm_term</small>
+        <input id="utm_term" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="120" placeholder="kino">
+      </label>
+    </div>
+  </details>
+  <p class="hint muted">Пробелы заменятся на подчёркивания. Существующие метки можно изменить.</p>
+</div>

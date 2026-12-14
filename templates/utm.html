@@ -1,0 +1,26 @@
+<section class="shell builder" aria-labelledby="utm-title">
+  <h1 id="utm-title">Генератор <span>UTM-меток</span></h1>
+  <p class="intro">Соберите отдельную ссылку для каждого канала и сравните переходы.</p>
+  <noscript>Для сборки меток включите JavaScript. <a href="/">Сократить готовую ссылку</a></noscript>
+  <form class="utm-form" id="utm-form" method="post" action="/api/shorten" hidden>
+    <div class="utm-main">
+      <label>Адрес страницы
+        <input id="utm-base" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…" required maxlength="1600">
+      </label>
+      <button type="button" class="text-button" id="brand-address">Подставить сайт Аэлиты</button>
+      $fields
+    </div>
+    <div class="utm-result">
+      <h2>Ссылка с метками</h2>
+      <p class="utm-preview" id="generated" tabindex="0"></p>
+      <input type="hidden" name="link" id="utm-link">
+      <div class="utm-actions">
+        <button type="submit" id="utm-shorten" disabled>Сократить →</button>
+        <button type="button" id="utm-copy" class="secondary" disabled>Скопировать</button>
+      </div>
+      <output id="utm-feedback" aria-live="polite"></output>
+      <p class="muted hint">Вставляйте только публичный адрес. Метки увидит каждый, у кого есть ссылка.</p>
+      <p class="hint"><a href="/admin/login">Кабинет команды</a> · Свой код, размещения и отчёты</p>
+    </div>
+  </form>
+</section>

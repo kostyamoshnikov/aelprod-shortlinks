@@ -42,6 +42,71 @@ class ServiceTest(unittest.TestCase):
         options.update(fields)
         return self.client.post("/admin/links", auth=self.auth, data=options, headers={"Origin": SHORT_DOMAIN})
 
+    def test_utm_generator_and_qr_are_available_without_signin(self):
+        self.assertIn('href="/utm/"', self.client.get("/").text)
+        self.assertEqual(self.client.get("/utm").headers["location"], "/utm/")
+        self.assertEqual(self.create("utm").status_code, 400)
+        form = self.client.get("/utm/")
+        self.assertEqual(form.status_code, 200)
+        self.assertEqual(form.headers["referrer-policy"], "same-origin")
+        self.assertIn('id="utm_source"', form.text)
+        self.assertIn('id="utm_term"', form.text)
+        self.assertIn('id="with-utm"', self.client.get("/admin/", auth=self.auth).text)
+        destination = ("https://aelita-production.ru/tickets-buy/?performance=oderzhimost-2026-12-20"
+                       "&attendance=online&utm_source=telegram&utm_medium=social&utm_campaign=kino")
+        posted = self.client.post("/api/shorten", data={"link": destination}, headers={"Origin": SHORT_DOMAIN})
+        page_url = posted.headers["location"]
+        short_code = re.fullmatch(r"/check/([a-z0-9]{6})\?shortened=1", page_url)[1]
+        card = self.client.get(page_url)
+        self.assertIn(f'data-url="{SHORT_DOMAIN}/{short_code}"', card.text)
+        self.assertIn('id="qr-download"', card.text)
+        self.assertEqual(self.client.get("/"+short_code).headers["location"], destination)
+
+    def test_preexisting_utm_code_still_resolves(self):
+        with database(app.state.config) as conn:
+            conn.execute("""INSERT INTO links(code,destination,campaign,channel,placement,created_at)
+                            VALUES ('utm','https://example.org/old','Кино','print','Афиша','2026-09-10')""")
+        self.assertEqual(self.client.get("/utm", headers=self.agent).headers["location"], "https://example.org/old")
+        self.assertEqual(self.client.get("/utm/").status_code, 200)
+        self.assertIn('<strong class="numeric">1</strong>', self.client.get("/check/utm/stats").text)
+
+    def test_filtering_matches_csv_and_survives_status_changes(self):
+        self.create("tg-1", campaign="Зал_1")
+        self.create("tg-2", campaign="Зал-1")
+        self.create("vk-1", campaign="Зал_1", channel="vk")
+        for code in ("tg-1", "tg-2", "vk-1"):
+            self.client.get("/"+code, headers=self.agent)
+        query = {"q":"зАЛ_1", "channel":"telegram", "state":"1", "days":"7"}
+        def filtered(path):
+            return self.client.get("/admin/"+path, auth=self.auth, params=query)
+        page = filtered("").text
+        self.assertIn('href="/check/tg-1"', page)
+        self.assertNotIn('href="/check/tg-2"', page)
+        self.assertNotIn('href="/check/vk-1"', page)
+        report = filtered("clicks.csv").content.decode("utf-8-sig")
+        self.assertEqual(len(report.splitlines()), 2)
+        self.assertIn("/tg-1;", report)
+        paused = self.client.post("/admin/links/tg-1/state", auth=self.auth, params=query,
+                                  headers={"Origin": SHORT_DOMAIN}, data={"active":"0", "csrf":self.csrf})
+        self.assertIn("days=7", paused.headers["location"])
+        self.assertIn("channel=telegram", paused.headers["location"])
+        self.assertIn("По этим условиям ссылок нет.", filtered("").text)
+        self.assertEqual(len(filtered("clicks.csv").content.decode("utf-8-sig").splitlines()), 1)
+        query.update(state="0", q="https://aelprod.ru/tg-1")
+        self.assertIn("/tg-1;", filtered("clicks.csv").content.decode("utf-8-sig"))
+
+    def test_check_pasted_verification_url_does_not_count_a_visit(self):
+        self.create("tg-1")
+        for address in ("http://aelprod.ru/tg-1", "https://aelprod.ru/check/tg-1/stats?days=7",
+                        "https://aelprod.ru/check?link=tg-1", "https://aelprod.ru/check?link=aelprod.ru%2Ftg-1"):
+            self.assertEqual(self.client.get("/check", params={"link":address}, headers=self.agent).status_code, 200)
+        self.assertIn('<strong class="numeric">0</strong>', self.client.get("/check/tg-1/stats").text)
+
+    def test_encoded_destination_must_fit_on_read(self):
+        query = "&".join(key + "=" + "я"*110 for key in ["utm_source", "utm_medium", "utm_campaign"])
+        self.assertEqual(self.create("long", destination="https://aelita-production.ru/?"+query).status_code, 400)
+        self.assertEqual(self.client.get("/long").status_code, 404)
+
     def test_from_issuance_to_report_and_pause(self):
         self.assertEqual(self.create().status_code, 303)
         self.assertEqual(self.create("od-afisha", channel="print", placement="Афиша в фойе").status_code, 303)
@@ -105,7 +170,7 @@ class ServiceTest(unittest.TestCase):
     def test_access_and_destination_rules(self):
         legacy_entry = self.client.get("/admin/")
         self.assertEqual(legacy_entry.status_code, 303)
-        self.assertEqual(legacy_entry.headers["location"], "/#link")
+        self.assertEqual(legacy_entry.headers["location"], "/admin/login")
         login = self.client.get("/admin/login")
         self.assertEqual(login.status_code, 200)
         self.assertIn('href="/#link"', login.text)

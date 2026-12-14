@@ -1,22 +1,22 @@
 <tr>
   <td>
-    <a class="short-code" href="/check/$code">$short</a>
+    <a class="short-code" href="/check/$share_code">$short</a>$alias
     <span class="muted cell-detail">$link_kind</span>
   </td>
   <td><strong>$campaign</strong><span class="muted cell-detail">$channel · $placement</span></td>
   <td class="numeric">
     <a href="/check/$code/stats?days=$days">$clicks</a>
   </td>
-  <td>$state</td>
+  <td class="row-status">$state</td>
   <td class="row-actions">
-    <button type="button" class="secondary copy" data-url="$url">Копировать</button>
-    <button type="button" class="secondary qr" data-url="$url" data-code="$code">QR-код</button>
-    <form method="post" action="/admin/links/$code/state">
+    <button type="button" class="secondary copy" data-url="$url"$disabled>Копировать</button>
+    <button type="button" class="secondary qr" data-url="$url" data-code="$share_code"$disabled>QR-код</button>
+    <form method="post" action="/admin/links/$code/state?$report_query">
       <input type="hidden" name="csrf" value="$csrf">
       <input type="hidden" name="active" value="$next_state">
       <button type="submit" class="text-button">$toggle</button>
     </form>
-    <form method="post" action="/admin/links/$code/kind?days=$days">
+    <form method="post" action="/admin/links/$code/kind?$report_query">
       <input type="hidden" name="csrf" value="$csrf">
       <input type="hidden" name="kind" value="$next_kind">
       <button type="submit" class="text-button">$scope_action</button>

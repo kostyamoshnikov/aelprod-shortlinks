@@ -1,10 +1,6 @@
 "use strict";
 
 const feedback = document.querySelector("#feedback");
-const dialog = document.querySelector("#qr-dialog");
-const canvas = document.querySelector("#qr-canvas");
-const qrDownload = document.querySelector("#qr-download");
-const qrUrl = document.querySelector("#qr-url");
 const destinationField = document.querySelector('.issue-form input[name="destination"]');
 const knownLinks = document.querySelector("#known-links");
 let lookupTimer;
@@ -29,7 +25,7 @@ try {
 }
 
 async function showKnownLinks() {
-  const address = destinationField.value.trim();
+  const address = (destinationField.dataset.effective ?? destinationField.value.trim());
   knownLinks.hidden = true;
   if (!address || !destinationField.checkValidity()) return;
 
@@ -42,7 +38,7 @@ async function showKnownLinks() {
     });
     if (!response.ok) return;
     const { matches } = await response.json();
-    if (destinationField.value.trim() !== address) return;
+    if ((destinationField.dataset.effective ?? destinationField.value.trim()) !== address) return;
     knownLinks.replaceChildren();
     if (matches.length) {
       const heading = document.createElement("strong");
@@ -80,7 +76,7 @@ async function showKnownLinks() {
 }
 
 if (destinationField && knownLinks) {
-  destinationField.addEventListener("input", () => {
+  destinationField.addEventListener("destinationchange", () => {
     knownLinks.hidden = true;
     window.clearTimeout(lookupTimer);
     lookupTimer = window.setTimeout(showKnownLinks, 240);
@@ -89,36 +85,14 @@ if (destinationField && knownLinks) {
 }
 
 document.querySelectorAll(".copy").forEach((button) => {
-  button.addEventListener("click", () => copyAddress(button.dataset.url));
-});
-
-document.querySelectorAll(".qr").forEach((button) => {
-  button.addEventListener("click", () => {
-    const url = button.dataset.url;
-    const code = qrcode(0, "M");
-    code.addData(url, "Byte");
-    code.make();
-
-    const size = code.getModuleCount();
-    const margin = 4;
-    const scale = 12;
-    canvas.width = (size + margin * 2) * scale;
-    canvas.height = canvas.width;
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#000";
-    for (let row = 0; row < size; row += 1) {
-      for (let col = 0; col < size; col += 1) {
-        if (code.isDark(row, col)) {
-          ctx.fillRect((margin + col) * scale, (margin + row) * scale, scale, scale);
-        }
-      }
+  button.addEventListener("click", async () => {
+    await copyAddress(button.dataset.url);
+    const previous = button.textContent;
+    if (feedback.textContent === button.dataset.url) {
+      feedback.scrollIntoView({block: "nearest"});
+    } else if (previous !== "Скопировано") {
+      button.textContent = "Скопировано";
+      window.setTimeout(() => { button.textContent = previous; }, 1800);
     }
-
-    qrDownload.href = canvas.toDataURL("image/png");
-    qrDownload.download = "aelprod-" + button.dataset.code + ".png";
-    qrUrl.textContent = url;
-    dialog.showModal();
   });
 });
