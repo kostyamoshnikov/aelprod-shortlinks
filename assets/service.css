@@ -265,3 +265,7 @@ td { overflow-wrap: anywhere; }
   .dashboard-heading h1 { width: 100%; }
   .dashboard-heading a { margin-left: 0; }
 }
+.stats-person { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; border-top: 1px solid var(--line); padding-block: 20px; overflow-wrap: anywhere; }
+.stats-person select { margin-top: 6px; max-width: 100%; }
+.stats-person input[type=checkbox] { width: 18px; height: 18px; vertical-align: middle; accent-color: var(--accent); }
+.stats-person label:has(input[type=checkbox]) { display: flex; align-items: center; gap: 8px; }

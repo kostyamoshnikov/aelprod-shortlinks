@@ -1,0 +1,30 @@
+<div class="shell dashboard">
+  <section class="panel">
+    <div class="dashboard-heading">
+      <h1>Статистика ссылок</h1>
+      $access
+      <form method="post" action="/analytics/action">
+        <input type="hidden" name="csrf" value="$csrf">
+        <button type="submit" class="secondary" name="action" value="logout">Выйти</button>
+      </form>
+    </div>
+    <p class="intro">$scope</p>
+    <p class="report-summary">Переходы за $days дн. <strong>$clicks</strong> · Найдено ссылок <strong>$count</strong></p>
+    <form class="filters" method="get" action="/analytics/">
+      <label>Поиск<input type="search" name="q" value="$search" maxlength="100" placeholder="Код, кампания или размещение"></label>
+      <label>Канал<select name="channel">$channels</select></label>
+      <label>Статус<select name="state">$states</select></label>
+      <label>Период<select name="days">$periods</select></label>
+      <button type="submit">Показать</button>
+      <a href="/analytics/">Сбросить</a>
+      $export
+    </form>
+    $empty
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Код</th><th>Кампания и размещение</th><th>Переходы</th><th>Статус</th></tr></thead>
+        <tbody>$table</tbody>
+      </table>
+    </div>
+  </section>
+</div>

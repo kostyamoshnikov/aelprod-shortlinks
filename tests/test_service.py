@@ -1,4 +1,11 @@
+import base64
 import csv
+import json
+import secrets
+from time import time
+from urllib.parse import urlencode
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import io
 import os
 import re
@@ -20,7 +27,12 @@ class ServiceTest(unittest.TestCase):
     def setUp(self):
         private_dir = self.enterContext(tempfile.TemporaryDirectory())
         token = "local-test-token-for-automated-tests"
+        self.telegram = Ed25519PrivateKey.generate()
+        self.worker = Ed25519PrivateKey.generate()
+        self.enterContext(patch("service.TELEGRAM_KEY", self.telegram.public_key().public_bytes_raw()))
         self.enterContext(patch.dict(os.environ, {
+            "AELSHORT_CREW_BOT_ID": "818181",
+            "AELSHORT_CREW_PUBLIC_KEY": base64.urlsafe_b64encode(self.worker.public_key().public_bytes_raw()).decode().rstrip("="),
             "AELSHORT_DATABASE": str(Path(private_dir) / "links.sqlite3"),
             "AELSHORT_ADMIN_TOKEN": token,
             "AELSHORT_ORIGIN": SHORT_DOMAIN,
@@ -32,6 +44,127 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(admin.status_code, 200)
         self.csrf = re.search(r'name="csrf" value="([a-f0-9]{64})"', admin.text)[1]
         self.agent = {"User-Agent": "Mozilla/5.0 (Android) Chrome/141 Safari/537.36"}
+
+        self.owner = self.anonymous()
+        self.assertEqual(self.nominate(101, True).status_code, 200)
+        self.assertEqual(self.login(self.owner, 101).status_code, 303)
+
+    def anonymous(self):
+        client = TestClient(app, base_url=SHORT_DOMAIN, follow_redirects=False)
+        self.addCleanup(client.close)
+        return client
+
+    def nominate(self, uid, owner=False, stamp=None, signer=None):
+        body = json.dumps(dict(id=uid, owner=owner, name="<Имя>", ts=stamp or int(time()), nonce=secrets.token_hex())).encode()
+        return self.client.post("/analytics/crew", content=body, headers={"Content-Type": "application/json",
+                                "X-Crew-Sig": (signer or self.worker).sign(body).hex()})
+
+    def proof(self, uid, stamp=None, bot="818181"):
+        data = {"auth_date": str(stamp or int(time())), "query_id": secrets.token_hex(), "user": json.dumps({"id":uid})}
+        signed = bot + ":WebAppData\n" + "\n".join(f"{k}={data[k]}" for k in sorted(data))
+        signature = base64.urlsafe_b64encode(self.telegram.sign(signed.encode())).decode().rstrip("=")
+        return urlencode(dict(data, signature=signature, hash="ignored"))
+
+    def login(self, client, uid, raw=None, origin=SHORT_DOMAIN):
+        return client.post("/analytics/session", data={"data": raw or self.proof(uid)}, headers={"Origin": origin})
+
+    def decision(self, action, scope="", export=False):
+        panel = self.owner.get("/analytics/access")
+        self.assertEqual(panel.status_code, 200)
+        self.assertIn("&lt;Имя&gt;", panel.text)
+        fields = dict(re.findall(r'name="(csrf|revision|uid)" value="([^"]+)"', panel.text))
+        return dict(fields, action=action, scope=scope, export=str(int(export)))
+
+    def decide(self, fields, client=None, origin=SHORT_DOMAIN):
+        return (client or self.owner).post("/analytics/action", data=fields, headers={"Origin": origin})
+
+    def test_stats_reject_unsigned_outdated_or_replayed_credentials(self):
+        for path in ("/analytics/", "/check/unknown/stats", "/admin/clicks.csv"):
+            self.assertEqual(self.client.get(path, auth=self.auth).status_code, 401)
+            self.assertEqual(self.client.head(path).status_code, 401)
+        self.assertEqual(self.client.get("/analytics/access").status_code, 403)
+        self.assertEqual(self.nominate(202, True, signer=self.telegram).status_code, 403)
+        self.assertEqual(self.nominate(202, True).status_code, 409)
+        self.assertEqual(self.nominate(202, stamp=int(time())-200).status_code, 403)
+        raw = self.proof(101)
+        self.assertEqual(self.login(self.client, 101, raw, "https://example.test").status_code, 403)
+        for proof in (raw+"&user=101", raw.replace("101", "102"), self.proof(101, bot="818182"),
+                      self.proof(101, stamp=int(time())-200), self.proof(101, stamp=int(time())+120),
+                      self.proof(202), "id=101&owner=true"):
+            self.assertEqual(self.login(self.client, 101, proof).status_code, 403)
+        result = self.login(self.client, 101, raw)
+        self.assertEqual(result.status_code, 303)
+        for flag in ("Secure", "HttpOnly", "SameSite=lax", "Max-Age=14400"):
+            self.assertIn(flag, result.headers["set-cookie"])
+        self.assertEqual(self.login(self.anonymous(), 101, raw+"&hash=2").status_code, 403)
+        self.assertEqual(self.login(self.anonymous(), 101, raw).status_code, 403)
+        with patch.dict(app.state.config, {"crew_key": ""}):
+            self.assertEqual(self.owner.get("/analytics/").status_code, 401)
+            self.assertEqual(self.nominate(101, True).status_code, 403)
+        with database(app.state.config) as conn:
+            conn.execute("UPDATE analytics_sessions SET expires=0")
+        self.assertEqual(self.client.get("/analytics/").status_code, 401)
+
+    def test_viewer_scope_export_and_revocation(self):
+        for code, campaign in [("show-a", "Зал_1"), ("show-b", "Зал-1")]:
+            self.create(code, campaign=campaign)
+            self.client.get("/"+code, headers=self.agent)
+        with database(app.state.config) as conn:
+            conn.execute("UPDATE links SET short_code='aliasb',active=0 WHERE code='show-b'")
+        admin = self.client.get("/admin/", auth=self.auth)
+        for tag in ("clicks.csv", "/stats?", 'class="numeric"', "Переходы за"):
+            self.assertNotIn(tag, admin.text)
+        self.assertNotIn("/stats", self.client.get("/check/aliasb").text)
+        self.assertEqual(self.client.get("/check/aliasb/stats").status_code, 401)
+        self.assertEqual(self.owner.get("/check/aliasb/stats").status_code, 200)
+        self.assertTrue(self.nominate(202).json()["notify"])
+        self.assertFalse(self.nominate(202).json()["notify"])
+        staff = self.anonymous()
+        self.assertEqual(self.login(staff, 202).status_code, 403)
+        allow = self.decision("allow", "one:Зал_1")
+        self.assertEqual(self.decide(allow, origin="https://example.test").status_code, 403)
+        self.assertEqual(self.decide(dict(allow, csrf="wrong")).status_code, 403)
+        self.assertEqual(self.decide(dict(allow, scope="")).status_code, 400)
+        self.assertEqual(self.decide(allow).status_code, 303)
+        self.assertEqual(self.decide(allow).status_code, 409)
+        self.assertEqual(self.login(staff, 202).status_code, 303)
+        self.assertTrue(self.nominate(202).json()["active"])
+        self.assertEqual(staff.get("/analytics/access").status_code, 403)
+        self.assertEqual(staff.get("/admin/").status_code, 303)
+        self.assertEqual(staff.get("/admin/clicks.csv?export=1").status_code, 403)
+        report = staff.get("/analytics/?campaign=all&owner=1").text
+        self.assertIn("show-a", report)
+        self.assertNotIn("aliasb", report)
+        self.assertNotIn("Зал-1", report)
+        self.assertNotIn("Скачать CSV", report)
+        self.assertEqual(staff.get("/check/show-b/stats").status_code, 404)
+        self.assertEqual(staff.get("/check/aliasb/stats").status_code, 404)
+        self.assertEqual(staff.get("/check/show-a/stats").status_code, 200)
+        export = self.decision("allow", "one:Зал_1", True)
+        staff_csrf = re.search(r'name="csrf" value="([^"]+)"', report)[1]
+        self.assertEqual(self.decide(dict(export, csrf=staff_csrf), staff).status_code, 403)
+        self.assertEqual(self.decide(export).status_code, 303)
+        csvdata = staff.get("/admin/clicks.csv?campaign=all").text
+        self.assertIn("show-a", csvdata)
+        self.assertNotIn("aliasb", csvdata)
+        self.assertEqual(self.decide(self.decision("allow", "all")).status_code, 303)
+        self.assertEqual(staff.get("/check/aliasb/stats").status_code, 200)
+        self.assertEqual(staff.get("/admin/clicks.csv").status_code, 403)
+        self.assertEqual(self.decide(self.decision("remove")).status_code, 303)
+        self.assertEqual(staff.get("/analytics/").status_code, 401)
+        self.assertEqual(staff.get("/check/show-a/stats").status_code, 401)
+        self.assertEqual(self.login(staff, 202).status_code, 403)
+        self.nominate(202)
+        self.assertEqual(self.decide(self.decision("remove")).status_code, 303)
+        self.assertEqual(self.login(staff, 202).status_code, 403)
+        self.nominate(202)
+        self.decide(self.decision("allow", "all"))
+        self.assertEqual(staff.get("/analytics/").status_code, 401)
+        self.assertEqual(self.login(staff, 202).status_code, 303)
+        current = staff.get("/analytics/").text
+        csrf = re.search(r'name="csrf" value="([^"]+)"', current)[1]
+        self.assertEqual(self.decide({"action":"logout","csrf":csrf}, staff).status_code, 303)
+        self.assertEqual(staff.get("/analytics/").status_code, 401)
 
     def create(self, code="od-tg", **fields):
         options = {
@@ -68,7 +201,7 @@ class ServiceTest(unittest.TestCase):
                             VALUES ('utm','https://example.org/old','Кино','print','Афиша','2026-09-10')""")
         self.assertEqual(self.client.get("/utm", headers=self.agent).headers["location"], "https://example.org/old")
         self.assertEqual(self.client.get("/utm/").status_code, 200)
-        self.assertIn('<strong class="numeric">1</strong>', self.client.get("/check/utm/stats").text)
+        self.assertIn('<strong class="numeric">1</strong>', self.owner.get("/check/utm/stats").text)
 
     def test_filtering_matches_csv_and_survives_status_changes(self):
         self.create("tg-1", campaign="Зал_1")
@@ -78,7 +211,7 @@ class ServiceTest(unittest.TestCase):
             self.client.get("/"+code, headers=self.agent)
         query = {"q":"зАЛ_1", "channel":"telegram", "state":"1", "days":"7"}
         def filtered(path):
-            return self.client.get("/admin/"+path, auth=self.auth, params=query)
+            return self.owner.get("/admin/"+path, params=query) if path else self.client.get("/admin/", auth=self.auth, params=query)
         page = filtered("").text
         self.assertIn('href="/check/tg-1"', page)
         self.assertNotIn('href="/check/tg-2"', page)
@@ -100,7 +233,7 @@ class ServiceTest(unittest.TestCase):
         for address in ("http://aelprod.ru/tg-1", "https://aelprod.ru/check/tg-1/stats?days=7",
                         "https://aelprod.ru/check?link=tg-1", "https://aelprod.ru/check?link=aelprod.ru%2Ftg-1"):
             self.assertEqual(self.client.get("/check", params={"link":address}, headers=self.agent).status_code, 200)
-        self.assertIn('<strong class="numeric">0</strong>', self.client.get("/check/tg-1/stats").text)
+        self.assertIn('<strong class="numeric">0</strong>', self.owner.get("/check/tg-1/stats").text)
 
     def test_encoded_destination_must_fit_on_read(self):
         query = "&".join(key + "=" + "я"*110 for key in ["utm_source", "utm_medium", "utm_campaign"])
@@ -131,7 +264,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(paused.status_code, 410)
         self.assertNotIn("Открыть напрямую", paused.text)
         self.assertNotIn("razgovor-o-kino-oderzhimost", paused.text)
-        report = self.client.get("/admin/clicks.csv?days=7", auth=self.auth)
+        report = self.owner.get("/admin/clicks.csv?days=7")
         rows = list(csv.DictReader(io.StringIO(report.content.decode("utf-8-sig")), delimiter=";"))
         self.assertEqual(len(rows), 2)
         self.assertEqual({row["Канал"]: row["Переходы"] for row in rows},
@@ -196,7 +329,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.create(campaign="Другое размещение").status_code, 400)
         self.assertEqual(self.client.get("/check", params={"link": "https://example.test/od-tg"}).status_code, 404)
 
-    def test_link_stats_are_public_for_aelita_and_external_links(self):
+    def test_link_stats_are_private_for_aelita_and_external_links(self):
         destination = "https://vk.com/video-1_2"
         self.assertEqual(self.create("team-vk", destination=destination).status_code, 303)
         external = self.create("", destination=destination, kind="external")
@@ -212,24 +345,25 @@ class ServiceTest(unittest.TestCase):
         with database(app.state.config) as conn:
             conn.execute("INSERT INTO daily_clicks VALUES (?, ?, 4)", (external_code, past))
         public_path = f"/check/{external_code}/stats"
-        public = self.client.get(public_path)
+        public = self.owner.get(public_path)
         self.assertEqual(public.status_code, 200)
         self.assertEqual(public.headers["cache-control"], "no-store")
         self.assertIn('<strong class="numeric">5</strong>', public.text)
         self.assertNotIn("Анонс в Telegram", public.text)
         self.assertNotIn("Одержимость", public.text)
-        self.assertIn('<strong class="numeric">1</strong>', self.client.get(f"{public_path}?days=7").text)
+        self.assertIn('<strong class="numeric">1</strong>', self.owner.get(f"{public_path}?days=7").text)
         checked = self.client.get(f"/check/{external_code}")
         self.assertIn("Внешняя короткая ссылка", checked.text)
-        self.assertIn(f'href="{public_path}"', checked.text)
+        self.assertNotIn(f'href="{public_path}"', checked.text)
+        self.assertEqual(self.client.get(public_path).status_code, 401)
 
-        team = self.client.get("/check/team-vk/stats")
+        team = self.owner.get("/check/team-vk/stats")
         self.assertEqual(team.status_code, 200)
         self.assertNotIn("www-authenticate", team.headers)
         self.assertIn('<strong class="numeric">1</strong>', team.text)
         self.assertNotIn("Анонс в Telegram", team.text)
         self.assertNotIn("Одержимость", team.text)
-        self.assertEqual(self.client.get("/check/unknown/stats").status_code, 404)
+        self.assertEqual(self.owner.get("/check/unknown/stats").status_code, 404)
         self.assertEqual(self.client.get("/admin/clicks.csv").status_code, 401)
 
     def test_team_changes_link_kind_and_preserves_click_history(self):
@@ -244,11 +378,11 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(invalid.status_code, 403)
         self.assertEqual(self.client.post(path, auth=self.auth, data=fields, headers=headers).status_code, 303)
         stats_path = "/check/guest/stats"
-        self.assertIn('<strong class="numeric">1</strong>', self.client.get(stats_path).text)
+        self.assertIn('<strong class="numeric">1</strong>', self.owner.get(stats_path).text)
         restored = self.client.post(path, auth=self.auth, data={**fields, "kind": "aelita"}, headers=headers)
         self.assertEqual(restored.status_code, 303)
         self.assertIn("Выпущена Аэлитой", self.client.get("/check/guest").text)
-        self.assertIn('<strong class="numeric">1</strong>', self.client.get(stats_path).text)
+        self.assertIn('<strong class="numeric">1</strong>', self.owner.get(stats_path).text)
 
         for domain, code in (("aelita-production.ru", "brand"), ("tickets.aelita-production.ru", "brand-tickets")):
             with self.subTest(domain=domain):
@@ -257,7 +391,7 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(self.create(code, destination=site).status_code, 303)
                 block = self.client.post(f"/admin/links/{code}/kind", auth=self.auth, data=fields, headers=headers)
                 self.assertEqual(block.status_code, 400)
-                self.assertEqual(self.client.get(f"/check/{code}/stats").status_code, 200)
+                self.assertEqual(self.owner.get(f"/check/{code}/stats").status_code, 200)
 
     def test_public_links_work_before_admin_is_configured(self):
         self.assertEqual(self.create().status_code, 303)
@@ -268,14 +402,15 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(public.get("/od-tg", headers=self.agent).status_code, 302)
                 self.assertEqual(public.get("/check/od-tg").status_code, 200)
                 report = public.get("/check/od-tg/stats")
-                self.assertEqual(report.status_code, 200)
-                self.assertIn('<strong class="numeric">1</strong>', report.text)
+                self.assertEqual(report.status_code, 401)
+                self.assertNotIn('class="numeric"', report.text)
                 anonymous = public.post("/api/shorten", data={"link": "example.org/no-account"},
                                         headers={"Origin": SHORT_DOMAIN})
                 self.assertEqual(anonymous.status_code, 303)
                 self.assertIn("Короткая ссылка готова", public.get(anonymous.headers["location"]).text)
                 self.assertEqual(public.get("/admin/").headers["location"], "/#link")
-                for path in ("/admin/login", "/admin/clicks.csv"):
+                self.assertEqual(public.get("/admin/clicks.csv").status_code, 401)
+                for path in ("/admin/login",):
                     self.assertEqual(public.get(path, auth=self.auth).status_code, 503)
                 for path in ("/admin/links", "/admin/links/od-tg/state", "/admin/links/od-tg/kind",
                              "/admin/matches"):
@@ -307,9 +442,9 @@ class ServiceTest(unittest.TestCase):
             self.assertIn(f'value="{SHORT_DOMAIN}/{code}"', verified.text)
             self.assertIn('<details class="destination" open>', verified.text)
         self.assertEqual(self.client.get(f"/{code}", headers=self.agent).headers["location"], target)
-        stats = self.client.get(f"/check/{code}/stats")
+        stats = self.owner.get(f"/check/{code}/stats")
         self.assertIn('<strong class="numeric">1</strong>', stats.text)
-        self.assertIn('<strong class="numeric">0</strong>', self.client.get("/check/team-original/stats").text)
+        self.assertIn('<strong class="numeric">0</strong>', self.owner.get("/check/team-original/stats").text)
         self.assertEqual(self.client.get("/client-chosen").status_code, 404)
         self.assertNotIn(target.encode(), app.state.config["db"].read_bytes())
 
@@ -347,7 +482,7 @@ class ServiceTest(unittest.TestCase):
         self.assertIn(f'value="{SHORT_DOMAIN}/{alias}"', self.client.get(f"/check/{old}").text)
         self.assertEqual(self.client.get(f"/{alias}", headers=self.agent).headers["location"], destination)
         for code in (old, alias):
-            self.assertIn('<strong class="numeric">2</strong>', self.client.get(f"/check/{code}/stats").text)
+            self.assertIn('<strong class="numeric">2</strong>', self.owner.get(f"/check/{code}/stats").text)
         self.assertEqual(self.create(alias).status_code, 400)
         self.assertEqual(self.client.post(f"/admin/links/{old}/state", auth=self.auth,
                                           data={"active": "0", "csrf": self.csrf}, headers=headers).status_code, 303)
@@ -462,7 +597,7 @@ class ServiceTest(unittest.TestCase):
                 hit = self.client.get(f"/{code}", headers=self.agent)
                 self.assertEqual(hit.status_code, 302)
                 self.assertEqual(hit.headers["location"], destination)
-        report = self.client.get("/admin/clicks.csv", auth=self.auth)
+        report = self.owner.get("/admin/clicks.csv")
         rows = list(csv.DictReader(io.StringIO(report.content.decode("utf-8-sig")), delimiter=";"))
         self.assertEqual([row["Переходы"] for row in rows], ["1", "1", "1"])
 
@@ -487,7 +622,8 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(redirect.status_code, 302)
         self.assertEqual(redirect.headers["location"], destination)
         report = self.client.get(f"{AMVERA_ORIGIN}/admin/clicks.csv", auth=self.auth)
-        self.assertIn(f"{AMVERA_ORIGIN}/{code}", report.text)
+        self.assertEqual(report.status_code, 401)
+        self.assertEqual(self.owner.get(f"{AMVERA_ORIGIN}/admin/clicks.csv").status_code, 401)
 
     def test_checkout_parameters_are_limited_to_supported_addresses(self):
         site = "https://aelita-production.ru"
@@ -516,7 +652,7 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(tuple(count), (datetime.now(MSK).date().isoformat(), 40))
             names = [col["name"] for col in conn.execute("PRAGMA table_info(daily_clicks)")]
             self.assertEqual(names, ["code", "day", "total"])
-        report = self.client.get("/admin/clicks.csv", auth=self.auth).content.decode("utf-8-sig")
+        report = self.owner.get("/admin/clicks.csv").content.decode("utf-8-sig")
         self.assertIn("'=Тест", report)
 
 

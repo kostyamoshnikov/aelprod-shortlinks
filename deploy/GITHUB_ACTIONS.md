@@ -79,4 +79,4 @@ sudo systemctl reload nginx &&
 curl -fsS https://aelprod.ru/healthz
 ```
 
-Войдите в кабинет под именем `team` с паролем из `AELSHORT_ADMIN_TOKEN` в `/etc/aelprod.env`. Создайте пробную короткую ссылку, откройте её и проверьте счётчик. [Кабинет AELPROD](https://aelprod.ru/admin/)
+Войдите в кабинет под именем `team` с паролем из `AELSHORT_ADMIN_TOKEN` в `/etc/aelprod.env`. Создайте пробную короткую ссылку, откройте её и проверьте счётчик через команду /stats в CREW. [Кабинет AELPROD](https://aelprod.ru/admin/)

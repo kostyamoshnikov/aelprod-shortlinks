@@ -1,0 +1,16 @@
+<form class="stats-person" method="post" action="/analytics/action">
+  <input type="hidden" name="csrf" value="$csrf">
+  <input type="hidden" name="uid" value="$uid">
+  <input type="hidden" name="revision" value="$revision">
+  <span class="muted">$status</span>
+  <strong><bdi>$name</bdi></strong>
+  <span>Telegram ID $uid</span>
+  <label>Какие ссылки показывать
+    <select name="scope" required><option value="">Выберите кампанию или все ссылки</option>$options</select>
+  </label>
+  <label><input type="checkbox" name="export" value="1"$checked> Разрешить выгрузку CSV</label>
+  <div class="utm-actions">
+    <button type="submit" name="action" value="allow">$save</button>
+    <button type="submit" name="action" value="remove" formnovalidate class="secondary">$remove</button>
+  </div>
+</form>

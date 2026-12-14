@@ -1,0 +1,11 @@
+<div class="shell login-shell">
+  <section class="panel">
+    <h1>Закрытая статистика</h1>
+    <p id="stats-message" role="status">$message</p>
+    <a class="button" href="https://t.me/aelita_crew_bot?start=stats">Открыть CREW</a>
+    <p class="hint">В личном чате отправьте /stats и нажмите «Открыть статистику».</p>
+    <form hidden id="stats-login" action="/analytics/session" method="post">
+      <input type="hidden" name="data"><input type="hidden" name="access">
+    </form>
+  </section>
+</div>

@@ -4,6 +4,7 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import logging
 import os
 import re
@@ -20,6 +21,8 @@ from time import time
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.fernet import Fernet, InvalidToken
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
@@ -93,6 +96,8 @@ def configuration():
     if journal_mode not in {"WAL", "DELETE"}:
         raise RuntimeError("AELSHORT_SQLITE_JOURNAL_MODE принимает WAL или DELETE")
     return {
+        "crew_key": os.getenv("AELSHORT_CREW_PUBLIC_KEY", ""),
+        "crew_bot": os.getenv("AELSHORT_CREW_BOT_ID", ""),
         "db": Path(os.environ.get("AELSHORT_DATABASE", ROOT / "data" / "links.sqlite3")),
         "origin": origin,
         "journal_mode": journal_mode,
@@ -188,6 +193,7 @@ def initialize(config):
                 PRIMARY KEY (code, day)
             );
         """)
+        stats_setup(conn)
         conn.execute("BEGIN IMMEDIATE")
         columns = {col["name"] for col in conn.execute("PRAGMA table_info(links)")}
         if "destination_tag" not in columns:
@@ -218,6 +224,7 @@ def initialize(config):
 
 def prune(config):
     with database(config) as conn:
+        stats_cleanup(conn, int(time()))
         conn.execute("DELETE FROM daily_clicks WHERE day < ?", (cutoff(RETENTION_DAYS),))
 
 
@@ -441,7 +448,7 @@ def verify(request):
     if not row["active"]:
         return page("Ссылка отключена", render("result", status=status,
                     title="Ссылка отключена", detail="Команда Аэлиты остановила переход по этой ссылке.",
-                    target="", action=f'<a href="/check/{code}/stats">Статистика</a>'), 410)
+                    target="", action=""), 410)
     try:
         destination = approved_destination(stored_destination(config, row))
     except (InvalidToken, ValueError):
@@ -457,8 +464,7 @@ def verify(request):
     target += render("destination", address=escape(destination),
                      host=escape(urlsplit(destination).netloc), expanded="" if created else " open")
     action = (f'<a class="button secondary" href="/{code}">Перейти по ссылке <span aria-hidden="true">→</span></a>'
-              f'<a href="{escape(destination)}" rel="noreferrer">Открыть напрямую</a>'
-              f'<a href="/check/{code}/stats">Статистика</a>')
+              f'<a href="{escape(destination)}" rel="noreferrer">Открыть напрямую</a>')
     if is_public and not row["short_code"] and len(code) > SHORT_CODE_LENGTH:
         action += (f'<form action="/api/shorten" method="post"><input type="hidden" name="link" value="{code}">'
                    '<button class="secondary" type="submit">Сделать короче</button></form>')
@@ -541,7 +547,258 @@ def period_options(days):
     )
 
 
+# Telegram provides a signed identity. Only the pinned CREW worker can nominate
+# its configured owner or submit a pending request. Never accept roles from a form.
+TELEGRAM_KEY = bytes.fromhex("e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d")
+STATS_COOKIE = "__Host-aelprod_stats"
+STATS_TTL = 4 * 3600
+
+
+def stats_setup(conn):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS analytics_acl (
+            issuer TEXT NOT NULL, uid INTEGER NOT NULL, name TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('owner','pending','viewer')),
+            campaign TEXT, can_export INTEGER NOT NULL, updated INTEGER NOT NULL,
+            revision TEXT NOT NULL, PRIMARY KEY (issuer,uid)
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS analytics_owner ON analytics_acl(issuer) WHERE role='owner';
+        CREATE TABLE IF NOT EXISTS analytics_sessions (
+            token_hash TEXT PRIMARY KEY, issuer TEXT NOT NULL, uid INTEGER NOT NULL, expires INTEGER NOT NULL,
+            FOREIGN KEY(issuer,uid) REFERENCES analytics_acl(issuer,uid) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS analytics_used (digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+    """)
+
+
+def stats_cleanup(conn, now):
+    conn.execute("DELETE FROM analytics_used WHERE expires < ?", (now,))
+    conn.execute("DELETE FROM analytics_sessions WHERE expires <= ?", (now,))
+    conn.execute("DELETE FROM analytics_acl WHERE role='pending' AND updated < ?", (now-7*86400,))
+
+
+def issuer(config):
+    if re.fullmatch(r"[1-9][0-9]{4,15}", config["crew_bot"]) and re.fullmatch(r"[\w-]{43}", config["crew_key"], re.ASCII):
+        return config["crew_bot"] + ":" + config["crew_key"]
+    return None
+
+
+def fresh(stamp, now):
+    return type(stamp) is int and now - 180 <= stamp <= now + 30
+
+
+def user_id(uid):
+    return type(uid) is int and 0 < uid < 2**53
+
+
+async def crew_update(request):
+    config = request.app.state.config
+    authority = issuer(config)
+    if not authority or request.headers.get("content-type") != "application/json":
+        return Response(status_code=403)
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 2048:
+            return Response(status_code=413)
+        body.extend(chunk)
+    now = int(time())
+    try:
+        key = Ed25519PublicKey.from_public_bytes(base64.urlsafe_b64decode(config["crew_key"] + "="))
+        sig = bytes.fromhex(request.headers.get("x-crew-sig", ""))
+        key.verify(sig, bytes(body))
+        data = json.loads(body)
+        uid, owner, name = data["id"], data["owner"], data["name"]
+        if not (user_id(uid) and type(owner) is bool and isinstance(name, str) and fresh(data["ts"], now)):
+            raise ValueError
+        name = " ".join("".join(c for c in name if c.isprintable()).split())[:120]
+    except (InvalidSignature, TypeError, KeyError, ValueError):
+        return Response(status_code=403)
+    return await run_in_threadpool(record_request, config, authority, uid, owner, name, now, sig)
+
+
+def record_request(config, authority, uid, owner, name, now, sig):
+    with database(config) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        stats_cleanup(conn, now)
+        if not conn.execute("INSERT OR IGNORE INTO analytics_used VALUES (?,?)", (sig.hex(), now+240)).rowcount:
+            return Response(status_code=409)
+        row = conn.execute("SELECT role FROM analytics_acl WHERE issuer=? AND uid=?", (authority, uid)).fetchone()
+        if row and (not owner or row["role"] == "owner"):
+            return JSONResponse({"active": row["role"] != "pending", "notify": False})
+        if owner and conn.execute("SELECT 1 FROM analytics_acl WHERE issuer=? AND role='owner'", (authority,)).fetchone():
+            return Response(status_code=409)
+        conn.execute("INSERT OR REPLACE INTO analytics_acl VALUES (?,?,?,?,NULL,?,?,?)",
+                     (authority, uid, name, "owner" if owner else "pending", int(owner), now, secrets.token_hex(16)))
+        return JSONResponse({"active": owner, "notify": not owner})
+
+
+def telegram_identity(raw, bot, now):
+    # Telegram third-party validation. Reject ambiguous encodings before canonicalisation.
+    params = parse_qs(raw, keep_blank_values=True, strict_parsing=True, errors="strict", max_num_fields=32)
+    if any(len(v) != 1 or not re.fullmatch(r"[a-zA-Z0-9_]+", k) or "\n" in v[0] or "\r" in v[0]
+           for k, v in params.items()):
+        raise ValueError
+    signature = params.pop("signature")[0]
+    params.pop("hash", None)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{86}(?:==)?", signature):
+        raise ValueError
+    proof = base64.urlsafe_b64decode(signature.rstrip("=") + "==")
+    signed = bot + ":WebAppData\n" + "\n".join(f"{k}={params[k][0]}" for k in sorted(params))
+    Ed25519PublicKey.from_public_bytes(TELEGRAM_KEY).verify(proof, signed.encode("utf-8"))
+    user = json.loads(params["user"][0])
+    if not fresh(int(params["auth_date"][0]), now) or not user_id(user["id"]) or user.get("is_bot"):
+        raise ValueError
+    return user["id"], proof.hex()
+
+
+def stats_gate(status=401, message="Откройте статистику в личном чате с АЭЛИТА CREW."):
+    return page("Закрытая статистика", render("stats-login", message=escape(message)), status)
+
+
+def stats_login(request):
+    return page("Статистика ссылок", render("stats-login", message="Для входа откройте отчёты в Telegram."),
+                scripts='<script defer src="/assets/stats-login.js?v=13"></script>')
+
+
+async def stats_start(request):
+    config = request.app.state.config
+    now = int(time())
+    try:
+        fields = await read_same_origin_form(request)
+        if not issuer(config):
+            raise ValueError
+        uid, proof = telegram_identity(fields["data"], config["crew_bot"], now)
+    except (InvalidSignature, PermissionError, ValueError, TypeError, KeyError):
+        return stats_gate(403, "Войти не удалось. Заново откройте статистику через /stats в CREW.")
+    return await run_in_threadpool(open_stats_session, config, uid, proof, now, fields.get("access") == "1")
+
+
+def open_stats_session(config, uid, proof, now, access):
+    authority = issuer(config)
+    with database(config) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        stats_cleanup(conn, now)
+        if not conn.execute("INSERT OR IGNORE INTO analytics_used VALUES (?,?)", (proof, now+240)).rowcount:
+            return stats_gate(403, "Вход уже использован. Откройте отчёты заново через CREW.")
+        row = conn.execute("SELECT role FROM analytics_acl WHERE issuer=? AND uid=?", (authority, uid)).fetchone()
+        if not row or row["role"] == "pending":
+            return stats_gate(403, "Заявка на рассмотрении." if row else "В CREW нажмите «Запросить доступ».")
+        token = secrets.token_hex(32)
+        conn.execute("INSERT INTO analytics_sessions VALUES (?,?,?,?)",
+                     (hashlib.sha256(token.encode()).hexdigest(), authority, uid, now+STATS_TTL))
+    response = RedirectResponse("/analytics/access" if access and row["role"] == "owner" else "/analytics/", 303)
+    response.set_cookie(STATS_COOKIE, token, max_age=STATS_TTL, httponly=True, secure=True, samesite="lax", path="/")
+    return response
+
+
+def stats_access(request):
+    config = request.app.state.config
+    token = request.cookies.get(STATS_COOKIE, "")
+    if not re.fullmatch("[0-9a-f]{64}", token) or not issuer(config):
+        return None
+    with database(config) as conn:
+        return conn.execute("""
+            SELECT a.*, s.token_hash FROM analytics_sessions s
+            JOIN analytics_acl a ON s.issuer=a.issuer AND s.uid=a.uid
+            WHERE s.issuer=? AND s.token_hash=? AND s.expires>? AND a.role IN ('owner','viewer')
+        """, (issuer(config), hashlib.sha256(token.encode()).hexdigest(), int(time()))).fetchone()
+
+
+def stats_csrf(request):
+    return hashlib.sha256(("stats-form-v1:" + request.cookies[STATS_COOKIE]).encode()).hexdigest()
+
+
+def access_panel(request):
+    actor = stats_access(request)
+    if not actor or actor["role"] != "owner":
+        return stats_gate(403, "Управлять доступом может только владелец.")
+    with database(request.app.state.config) as conn:
+        items = conn.execute("""SELECT * FROM analytics_acl WHERE issuer=? AND role!='owner'
+                             AND (role!='pending' OR updated>=?) ORDER BY role,updated DESC""",
+                             (actor["issuer"], int(time())-7*86400)).fetchall()
+        campaigns = [r[0] for r in conn.execute("SELECT DISTINCT campaign FROM links WHERE campaign<>'' ORDER BY campaign")]
+    forms = []
+    for row in items:
+        pending = row["role"] == "pending"
+        choices = [("all", "Все ссылки, включая ссылки без кампании")] + [("one:"+c, c) for c in campaigns]
+        current = None if pending else "one:"+row["campaign"] if row["campaign"] is not None else "all"
+        options = "".join(f'<option value="{escape(k)}"{" selected" if k == current else ""}>{escape(v)}</option>'
+                          for k, v in choices)
+        forms.append(render("stats-person", name=escape(row["name"] or "Пользователь Telegram"), uid=row["uid"],
+                            csrf=stats_csrf(request), revision=row["revision"], options=options,
+                            checked=" checked" if row["can_export"] else "", status="Заявка" if pending else "Есть доступ",
+                            save="Разрешить" if pending else "Сохранить",
+                            remove="Отклонить" if pending else "Отозвать доступ"))
+    return page("Управление доступом", render("stats-access", people="".join(forms) or
+                '<p>Заявок нет. Доступ есть только у вас.</p>'))
+
+
+async def stats_action(request):
+    actor = await run_in_threadpool(stats_access, request)
+    try:
+        fields = await read_same_origin_form(request)
+        if not actor or not hmac.compare_digest(fields.get("csrf", "").encode(), stats_csrf(request).encode()):
+            raise PermissionError
+    except (PermissionError, ValueError):
+        return stats_gate(403)
+    return await run_in_threadpool(change_access, request.app.state.config, actor, fields)
+
+
+def change_access(config, actor, fields):
+    with database(config) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        action = fields.get("action")
+        if action == "logout":
+            conn.execute("DELETE FROM analytics_sessions WHERE token_hash=?", (actor["token_hash"],))
+            response = RedirectResponse("/analytics/login", 303)
+            response.delete_cookie(STATS_COOKIE, secure=True, httponly=True, path="/")
+            return response
+        if actor["role"] != "owner" or action not in ("allow", "remove"):
+            return stats_gate(403)
+        args = (actor["issuer"], fields.get("uid", ""), fields.get("revision", ""))
+        where = "issuer=? AND uid=? AND revision=? AND role!='owner'"
+        stats_cleanup(conn, int(time()))
+        if not conn.execute(f"SELECT 1 FROM analytics_acl WHERE {where}", args).fetchone():
+            return page("Доступ", '<p>Заявка изменилась. <a href="/analytics/access">Обновить список</a></p>', 409)
+        if action == "remove":
+            conn.execute(f"DELETE FROM analytics_acl WHERE {where}", args)
+        else:
+            scope = fields.get("scope", "")
+            campaign = scope[4:] if scope.startswith("one:") else None
+            if scope != "all" and (not campaign or not conn.execute(
+                    "SELECT 1 FROM links WHERE campaign=? LIMIT 1", (campaign,)).fetchone()):
+                return PlainTextResponse("Выберите кампанию.", status_code=400)
+            conn.execute(f"""UPDATE analytics_acl SET role='viewer',campaign=?,can_export=?,updated=?,revision=?
+                             WHERE {where}""", (campaign, int(fields.get("export") == "1"), int(time()),
+                                               secrets.token_hex(16), *args))
+    return RedirectResponse("/analytics/access", 303)
+
+
+def analytics(request):
+    actor = stats_access(request)
+    if not actor:
+        return stats_gate()
+    filters, days = report_filters(request), chosen_period(request)
+    rows = stats(request.app.state.config, int(days), filters, actor["campaign"])
+    query = escape(urlencode({"days": days, **filters}))
+    table = "".join(render("stats-row", code=escape(row["short_code"] or row["code"]), days=days,
+                           campaign=escape(row["campaign"] or "Без кампании"), placement=(" · " + escape(row["placement"])) if row["placement"] else "",
+                           channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"],
+                           state="Работает" if row["active"] else "Отключена") for row in rows)
+    return page("Статистика ссылок", render("analytics", table=table, days=days, periods=period_options(days),
+                scope=escape(actor["campaign"] or "Все ссылки"), clicks=sum(r["clicks"] for r in rows),
+                count=len(rows), csrf=stats_csrf(request), search=escape(filters.get("q", "")),
+                access='<a href="/analytics/access">Управление доступом</a>' if actor["role"] == "owner" else "",
+                export=f'<a class="button secondary" href="/admin/clicks.csv?{query}">Скачать CSV</a>' if actor["can_export"] else "",
+                empty="" if rows else "<p>По этим условиям ссылок нет.</p>",
+                channels=filter_options(CHANNELS, filters.get("channel"), "Все каналы"),
+                states=filter_options({"1":"Работает","0":"Отключена"}, filters.get("state"), "Все статусы")))
+
+
 def link_stats(request):
+    actor = stats_access(request)
+    if not actor:
+        return stats_gate()
     code = request.path_params["code"]
     if not valid_code(code):
         return PlainTextResponse("Ссылка не найдена.", status_code=404)
@@ -553,8 +810,8 @@ def link_stats(request):
                 SELECT COALESCE(SUM(total), 0) FROM daily_clicks
                 WHERE code = links.code AND day >= ?
             ) AS clicks
-            FROM links WHERE code = ? OR short_code = ?
-        """, (cutoff(int(days)), code, code)).fetchone()
+            FROM links WHERE (code = ? OR short_code = ?) AND (? IS NULL OR campaign = ?)
+        """, (cutoff(int(days)), code, code, actor["campaign"], actor["campaign"])).fetchone()
     if row is None:
         return PlainTextResponse("Ссылка не найдена.", status_code=404)
 
@@ -576,8 +833,11 @@ def report_filters(request):
     return filters
 
 
-def report_where(conn, filters):
+def report_where(conn, filters, campaign=None):
     clauses, args = [], []
+    if campaign is not None:
+        clauses.append("l.campaign = ?")
+        args.append(campaign)
     if "channel" in filters:
         clauses.append("l.channel = ?")
         args.append(filters["channel"])
@@ -599,9 +859,9 @@ def filter_options(options, current, title):
     )
 
 
-def stats(config, days, filters):
+def stats(config, days, filters, campaign):
     with database(config) as conn:
-        where, args = report_where(conn, filters)
+        where, args = report_where(conn, filters, campaign)
         return conn.execute(f"""
             SELECT l.code, l.short_code, l.kind, l.campaign, l.channel, l.placement, l.active,
                    COALESCE(SUM(d.total), 0) AS clicks
@@ -620,7 +880,10 @@ def dashboard(request, error="", code=200, fields=None):
     days = chosen_period(request)
     filters = report_filters(request)
     report_query = escape(urlencode({"days": days, **filters}))
-    rows = stats(config, int(days), filters)
+    with database(config) as conn:
+        where, args = report_where(conn, filters)
+        rows = conn.execute(f"""SELECT l.code,l.short_code,l.kind,l.campaign,l.channel,l.placement,l.active
+                                FROM links l WHERE {where} ORDER BY l.created_at DESC,l.code""", args).fetchall()
     fields = fields or {}
     channels = "".join(
         f'<option value="{key}"{" selected" if fields.get("channel") == key else ""}>{escape(label)}</option>'
@@ -638,7 +901,7 @@ def dashboard(request, error="", code=200, fields=None):
                            alias=f'<span class="muted cell-detail">Также {escape(row["code"])}</span>' if row["short_code"] else "",
                            report_query=report_query,
                            campaign=escape(row["campaign"]), placement=escape(row["placement"]),
-                           channel=escape(CHANNELS[row["channel"]]), clicks=row["clicks"], days=days,
+                           channel=escape(CHANNELS[row["channel"]]),
                            link_kind=LINK_KINDS[row["kind"]],
                            scope_action="Отметить как ссылку Аэлиты" if row["kind"] == "external" else "Отметить как внешнюю",
                            next_kind="aelita" if row["kind"] == "external" else "external",
@@ -661,7 +924,7 @@ def dashboard(request, error="", code=200, fields=None):
         if issued["active"]:
             summary += f'<button class="secondary copy" type="button" data-url="{short_url}">Копировать</button>'
     body = render("admin", channels=channels, table=table, periods=period_options(days), days=days, kinds=kinds,
-                  csrf=config["csrf"], clicks=sum(row["clicks"] for row in rows), count=len(rows),
+                  csrf=config["csrf"], count=len(rows),
                   error=failure, issued=summary, qr=render("qr"), utm_fields=render("utm-fields"),
                   report_query=report_query, search=escape(filters.get("q", "")),
                   channel_filters=filter_options(CHANNELS, filters.get("channel"), "Все каналы"),
@@ -803,6 +1066,8 @@ def save_link(config, fields, *, public=False):
     else:
         kind = checked_link_kind(fields.get("kind", "aelita"), destination)
         code = fields.get("code", "").strip()
+        if code == "analytics" and lookup(config, code) is None:
+            raise ValueError("Код analytics занят разделом статистики.")
         if code == "utm" and lookup(config, code) is None:
             raise ValueError("Код utm занят генератором меток. Выберите другой код.")
         if code and not valid_code(code):
@@ -981,9 +1246,9 @@ def csv_cell(text):
 
 
 def csv_report(request):
-    denied = authorize(request)
-    if denied is not None:
-        return denied
+    actor = stats_access(request)
+    if not actor or not actor["can_export"]:
+        return stats_gate(403 if actor else 401, "Для выгрузки CSV нужно отдельное разрешение владельца.")
     config = request.app.state.config
     origin = request_origin(request)
     begin = cutoff(int(chosen_period(request)))
@@ -991,7 +1256,7 @@ def csv_report(request):
     writer = csv.writer(output, delimiter=";")
     writer.writerow(["Дата (МСК)", "Ссылка", "Кампания", "Канал", "Размещение", "Переходы"])
     with database(config) as conn:
-        where, args = report_where(conn, report_filters(request))
+        where, args = report_where(conn, report_filters(request), actor["campaign"])
         rows = conn.execute(f"""
             SELECT d.day, d.total, COALESCE(l.short_code, l.code) AS code, l.campaign, l.channel, l.placement
             FROM daily_clicks d JOIN links l ON l.code = d.code
@@ -1021,6 +1286,9 @@ async def headers(request, call_next):
         "default-src 'self'; img-src 'self' data:; base-uri 'none'; "
         "object-src 'none'; frame-ancestors 'none'; form-action 'self'"
     )
+    if path.startswith("/analytics/") or path.endswith(("/stats", "/clicks.csv")):
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Cache-Control"] = "no-store"
     response.headers.setdefault("Cache-Control", "no-store")
     if request.url.path != "/":
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
@@ -1047,6 +1315,12 @@ app = Starlette(
         Route("/admin/links/{code}/state", admin_change, methods=["POST"]),
         Route("/admin/links/{code}/kind", admin_link_kind, methods=["POST"]),
         Route("/admin/clicks.csv", csv_report),
+        Route("/analytics/", analytics),
+        Route("/analytics/login", stats_login),
+        Route("/analytics/session", stats_start, methods=["POST"]),
+        Route("/analytics/crew", crew_update, methods=["POST"]),
+        Route("/analytics/access", access_panel),
+        Route("/analytics/action", stats_action, methods=["POST"]),
         Route("/healthz", health),
         Mount("/assets", StaticFiles(directory=ROOT / "assets")),
         Route("/{code}", redirect),

@@ -45,16 +45,10 @@
   <section class="panel" aria-labelledby="report-heading">
     <div class="report-heading">
       <div>
-        <h2 id="report-heading">Статистика размещений</h2>
-        <p class="report-summary">Переходы за $days дн. <strong>$clicks</strong> · Найдено ссылок <strong>$count</strong></p>
+        <h2 id="report-heading">Реестр ссылок</h2>
+        <p class="report-summary">Найдено ссылок <strong>$count</strong></p>
       </div>
-      <form class="period" method="get" action="/admin/#report-heading" aria-label="Период отчёта">
-        $filter_inputs
-        <label for="days">Период</label>
-        <select id="days" name="days">$periods</select>
-        <button type="submit" class="secondary">Показать</button>
-        <a class="button secondary" href="/admin/clicks.csv?$report_query">Скачать CSV</a>
-      </form>
+      <a class="button secondary" href="https://t.me/aelita_crew_bot?start=stats">Статистика в CREW</a>
     </div>
     <form class="filters" method="get" action="/admin/#report-heading">
       <input type="hidden" name="days" value="$days">
@@ -67,7 +61,7 @@
     $empty
     <div class="table-wrap">
       <table>
-        <thead><tr><th scope="col">Короткая ссылка</th><th scope="col">Кампания и размещение</th><th scope="col">Переходы</th><th scope="col">Статус</th><th scope="col">Действия</th></tr></thead>
+        <thead><tr><th scope="col">Короткая ссылка</th><th scope="col">Кампания и размещение</th><th scope="col">Статус</th><th scope="col">Действия</th></tr></thead>
         <tbody>$table</tbody>
       </table>
     </div>
