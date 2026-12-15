@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.fernet import Fernet, InvalidToken
+import personal
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -194,6 +195,7 @@ def initialize(config):
             );
         """)
         stats_setup(conn)
+        personal.initialize_book(conn)
         conn.execute("BEGIN IMMEDIATE")
         columns = {col["name"] for col in conn.execute("PRAGMA table_info(links)")}
         if "destination_tag" not in columns:
@@ -224,6 +226,7 @@ def initialize(config):
 
 def prune(config):
     with database(config) as conn:
+        personal.prune_books(conn, time())
         stats_cleanup(conn, int(time()))
         conn.execute("DELETE FROM daily_clicks WHERE day < ?", (cutoff(RETENTION_DAYS),))
 
@@ -937,10 +940,27 @@ def dashboard(request, error="", code=200, fields=None):
                 '<script defer src="/assets/admin.js?v=12"></script><script defer src="/assets/utm.js?v=12"></script>')
 
 
+def incoming(request):
+    code = request.query_params.get("from","")
+    return code if valid_code(code) else ""
+
+
 def admin(request):
+    code = incoming(request)
     if authorize(request) is not None:
         target = "/admin/login" if request.app.state.config["auth"] else "/#link"
+        if code and target == "/admin/login":
+            target += "?from="+code
         return RedirectResponse(target, status_code=303)
+    if code:
+        row=lookup(request.app.state.config,code)
+        if not row or not row["active"]:
+            return dashboard(request,error="Этот адрес отключён или не найден.",code=404)
+        try:
+            destination=approved_destination(stored_destination(request.app.state.config,row))
+        except (InvalidToken, ValueError):
+            return dashboard(request,error="Переход временно недоступен.",code=503)
+        return dashboard(request,fields={"destination":destination,"kind":row["kind"]})
     return dashboard(request)
 
 
@@ -971,9 +991,10 @@ async def admin_login(request):
     config = request.app.state.config
     if config["auth"] is None:
         return admin_unavailable()
+    forward = "/admin/" + ("?from="+incoming(request) if incoming(request) else "")
     if request.method in {"GET", "HEAD"}:
         if has_admin_session(request):
-            return RedirectResponse("/admin/", status_code=303)
+            return RedirectResponse(forward, status_code=303)
         return login_page()
     try:
         fields = await read_same_origin_form(request)
@@ -985,7 +1006,7 @@ async def admin_login(request):
     supplied = b"Basic " + base64.b64encode(credentials.encode())
     if not hmac.compare_digest(supplied, config["auth"]):
         return login_page("Неверный логин или пароль.", 403)
-    response = RedirectResponse("/admin/", status_code=303)
+    response = RedirectResponse(forward, status_code=303)
     response.set_cookie(ADMIN_COOKIE, signed_admin_session(config["session_key"]),
                         max_age=ADMIN_SESSION_SECONDS, path="/admin", httponly=True,
                         secure=request_origin(request).startswith("https://"), samesite="lax")
@@ -1269,6 +1290,50 @@ def csv_report(request):
                     headers={"Content-Disposition": 'attachment; filename="aelprod-clicks.csv"'})
 
 
+async def employee_book(request):
+    actor = await run_in_threadpool(stats_access, request)
+    if actor is None:
+        return stats_gate()
+    action = ""
+    if request.method == "POST":
+        try:
+            fields = await read_same_origin_form(request)
+            if not hmac.compare_digest(fields.get("csrf","").encode(), stats_csrf(request).encode()):
+                raise PermissionError
+            action = fields.get("action")
+            if action not in ("pin","unlink","clear"):
+                raise PermissionError
+        except (ValueError, PermissionError):
+            return stats_gate(403)
+    result = await run_in_threadpool(personal.employee,database,request.app.state.config,actor,action)
+    if result.get("denied"):
+        return stats_gate(403)
+    def command(value,title):
+        return (f'<form method="post" action="/analytics/book"><input type="hidden" name="csrf" value="{stats_csrf(request)}">'
+                f'<button type="submit" class="secondary" name="action" value="{value}">{title}</button></form>')
+    if result.get("linked"):
+        detail = "<p>Кабинет связан. В личной коллекции откройте ссылку и нажмите «Передать в CREW».</p>"
+        code = result.get("draft")
+        if code and valid_code(code):
+            detail += (f'<p>Ваш черновик · <a href="/check/{code}">aelprod.ru/{code}</a></p>'
+                       f'<p><a class="button" href="/admin/?from={code}">Открыть для размещения</a></p>'
+                       '<p>Для выпуска нужна отдельная авторизация в кабинете команды.</p>'+command("clear","Убрать черновик"))
+        detail += command("unlink","Отвязать кабинет")
+    else:
+        detail = ('<p>В личном кабинете откройте «Кабинет» → «Для сотрудников» и введите одноразовый код. '
+                  'Это позволит передать одну выбранную ссылку. Личная коллекция останется закрытой.</p>')
+        if result.get("pin"):
+            detail += ('<p>Одноразовый код действует 10 минут. Никому его не сообщайте.</p>'
+                       f'<p><strong class="numeric">{result["pin"]}</strong></p>')
+        detail += command("pin","Получить новый код" if result.get("pin") else "Получить код")
+    return page("Связь с CREW",'<article class="shell narrow article"><a href="/analytics/">← Отчёты CREW</a>'
+                '<h1>Мои ссылки и CREW</h1>'+detail+'<p><a href="/me/">Личный кабинет</a></p></article>')
+
+
+async def personal_api(request):
+    return await personal.handle(request, database, request_origin(request), issuer(request.app.state.config))
+
+
 def health(request):
     with database(request.app.state.config) as conn:
         conn.execute("SELECT 1 FROM links LIMIT 1").fetchone()
@@ -1286,6 +1351,8 @@ async def headers(request, call_next):
         "default-src 'self'; img-src 'self' data:; base-uri 'none'; "
         "object-src 'none'; frame-ancestors 'none'; form-action 'self'"
     )
+    if path == "/me/":
+        response.headers["Content-Security-Policy"] = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
     if path.startswith("/analytics/") or path.endswith(("/stats", "/clicks.csv")):
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Cache-Control"] = "no-store"
@@ -1301,6 +1368,8 @@ app = Starlette(
     routes=[
         Route("/", home),
         Route("/privacy", privacy),
+        Route("/me/", personal.book),
+        Route("/api/book", personal_api, methods=["GET","POST"]),
         Route("/utm/", utm_builder),
         Route("/api/shorten", shorten, methods=["POST"]),
         Route("/check", verify),
@@ -1316,6 +1385,7 @@ app = Starlette(
         Route("/admin/links/{code}/kind", admin_link_kind, methods=["POST"]),
         Route("/admin/clicks.csv", csv_report),
         Route("/analytics/", analytics),
+        Route("/analytics/book", employee_book, methods=["GET","POST"]),
         Route("/analytics/login", stats_login),
         Route("/analytics/session", stats_start, methods=["POST"]),
         Route("/analytics/crew", crew_update, methods=["POST"]),

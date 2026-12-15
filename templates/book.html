@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#20191a">
+<title>Мои ссылки · АЭЛИТА ПРОДАКШЕН</title>
+<link rel="icon" href="/assets/icon.png"><link rel="stylesheet" href="/assets/book.css?v=14">
+<script defer src="/assets/qrcode.js"></script><script defer src="/assets/utm.js?v=14"></script><script defer src="/assets/book.js?v=14"></script>
+</head>
+<body>
+<svg width="0" height="0" class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="i-new" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/><circle cx="12" cy="12" r="10"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="m8 13 8-8a4.25 4.25 0 0 1 6 6l-4 4M16 11l-8 8a4.25 4.25 0 0 1-6-6l4-4M9 15l6-6"/></symbol>
+<symbol id="i-me" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M16 5V4a2 2 0 0 0-2-2H5a3 3 0 0 0-3 3v9a2 2 0 0 0 2 2h1"/></symbol>
+<symbol id="i-paste" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="5" rx="2"/><path d="M7 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 12h8M8 16h6"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="m12 2 3.1 6.4 7 1-5.05 5 1.15 7-6.2-3.3-6.2 3.3 1.15-7-5.05-5 7-1z"/></symbol>
+<symbol id="i-qr" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM21 14v4M14 21h7"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path d="M3 12h18m-7-7 7 7-7 7"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+<symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><circle cx="5" cy="12" r="3"/><path d="m8 11 7-5M8 13l7 5"/></symbol>
+</defs></svg>
+<div class="shell">
+<header>
+  <div class="topline"><button class="brand" data-go="new">АЭЛИТА<span>ПРОДАКШЕН</span></button>
+  <button class="account" data-go="me"><i id="signal"></i><span id="who">На устройстве</span><svg><use href="#i-me"/></svg></button></div>
+  <h1 id="page-title">Короткие <em>ссылки</em></h1>
+</header>
+<main>
+<section id="new" class="screen">
+ <form id="create" class="panel" autocomplete="off">
+ <label for="url">Адрес страницы</label>
+ <div class="field"><input id="url" type="text" inputmode="url" maxlength="1600" autocapitalize="off" spellcheck="false" placeholder="https://… или код aelprod.ru" required><button type="button" class="icon" id="paste" aria-label="Вставить ссылку"><svg><use href="#i-paste"/></svg></button></div>
+ <label for="title" class="small">Название <span>по желанию</span></label>
+ <input id="title" maxlength="72" placeholder="Например, афиша на декабрь">
+ <label class="switchline"><span>Добавить UTM-метки</span><input id="tags" type="checkbox" role="switch"></label>
+ <div id="tagform" hidden>
+   <div class="chips" id="presets"><button type="button" data-channel="telegram">Telegram</button><button type="button" data-channel="vk">ВКонтакте</button><button type="button" data-channel="email">Почта</button><button type="button" data-channel="print">Печать</button></div>
+   <label>Кампания<input maxlength="120" id="utm_campaign" placeholder="premiera"></label>
+   <div class="pair"><label>Источник<input maxlength="120" id="utm_source" placeholder="telegram"></label><label>Тип трафика<input maxlength="120" id="utm_medium" placeholder="social"></label></div>
+   <details><summary>Вариант объявления и ключевое слово</summary>
+   <label>Вариант<input id="utm_content" maxlength="120" placeholder="story"></label><label>Ключевое слово<input id="utm_term" maxlength="120" placeholder="teatr"></label></details>
+   <output id="tagpreview"></output><button type="button" id="copylong" class="plain">Копировать с метками</button>
+ </div>
+ <button class="primary" type="submit" id="shorten"><span>Сократить</span><svg><use href="#i-next"/></svg></button>
+ <p class="error" role="alert" id="problem" hidden></p>
+ <p class="note">Адрес будет публичным. Не добавляйте пароли и личные данные.</p>
+ </form>
+ <div class="heading"><h2>Последние</h2><button data-go="book" class="plain">Все ссылки →</button></div>
+ <div id="recent" class="list"></div>
+</section>
+<section id="book" class="screen" hidden>
+ <div class="panel"><input type="search" id="search" placeholder="Название, адрес или UTM" aria-label="Искать по названию, адресу или UTM">
+ <div class="heading compact"><button class="chip" aria-pressed="false" id="favs"><svg><use href="#i-star"/></svg>Избранное</button><span id="total"></span></div>
+ <div class="list" id="library"></div></div>
+</section>
+<section id="me" class="screen" hidden>
+ <div class="panel"><div class="heading first"><h2 id="my-name">Мой кабинет</h2><button id="rename" class="plain">Изменить</button></div>
+ <div id="numbers"></div><p class="note" id="sync-label" role="status"></p>
+ <button class="primary" id="linkup">Включить синхронизацию</button>
+ <button class="row" id="signin">Войти по личному ключу</button>
+ <button class="row" id="reveal">Мой личный ключ</button>
+ <button class="row" id="export">Сохранить резервную копию</button>
+ <button class="row" id="restore">Восстановить из файла</button><input id="backup" type="file" accept=".aelita,.json,application/json" hidden>
+ </div>
+ <details class="panel" id="employee"><summary>Для сотрудников</summary><p id="staff-note" class="note">Подключите рабочий кабинет через CREW.</p>
+ <button class="row" id="pairing">Связать с CREW</button><button class="row" id="crew">Открыть CREW в Telegram</button><button class="row" id="reports">Мои отчёты в CREW</button><button class="row" id="team">Кабинет команды</button><button class="row" id="desk">Админка «Аэлиты»</button></details>
+ <details class="panel"><summary>Данные и выход</summary><p class="note">Из коллекции удаляются только записи. Выпущенные короткие ссылки продолжат работать.</p><button class="row" id="privacy">Обработка данных</button><button class="row" id="exit">Очистить этот кабинет на устройстве</button><button id="drop" class="row danger" hidden>Удалить серверную копию</button></details>
+ <p class="signature">АЭЛИТА ПРОДАКШЕН · <span id="edition">aelprod.ru</span></p>
+</section>
+</main>
+<nav aria-label="Разделы"><button data-go="new" aria-current="page"><svg><use href="#i-new"/></svg>Создать</button><button data-go="book"><svg><use href="#i-book"/></svg>Мои ссылки</button><button data-go="me"><svg><use href="#i-me"/></svg>Кабинет</button></nav>
+</div>
+<dialog id="sheet" aria-labelledby="modal-title"><div class="modal-top"><h2 id="modal-title"></h2><button id="close" class="icon" aria-label="Закрыть"><svg><use href="#i-close"/></svg></button></div><div id="contents"></div><p id="feedback" class="error" role="alert" hidden></p></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

@@ -62,7 +62,7 @@ const UTM = (() => {
 })();
 
 if (typeof module !== "undefined") module.exports = UTM;
-if (typeof document !== "undefined") {
+if (typeof document !== "undefined" && (document.getElementById("utm-form") || document.getElementById("with-utm"))) {
   const byId = id => document.getElementById(id);
   const adminSwitch = byId("with-utm");
   const form = adminSwitch ? adminSwitch.form : byId("utm-form");
