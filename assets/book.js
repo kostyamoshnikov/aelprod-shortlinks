@@ -41,7 +41,7 @@ function notify(text){
 }
 function close(){if($('sheet').open)$('sheet').close();$('contents').replaceChildren();$('feedback').hidden=true;$('toast').hidden=true}
 function sheet(title,...nodes){
-  $('toast').hidden=true;$('feedback').hidden=true;$('modal-title').textContent=title;
+  $('toast').hidden=true;$('feedback').hidden=true;$('modal-title').translate=true;$('modal-title').textContent=title;
   $('contents').replaceChildren(...nodes);
   if(!$('sheet').open)$('sheet').showModal();
   $('sheet').scrollTop=0;
@@ -253,7 +253,7 @@ function employee(){
   $('contents').append(action('Открыть CREW',()=>ext(refs.crew),'secondary'))
 }
 
-function clock(v){return new Date(v).toLocaleDateString('ru-RU',{day:'numeric',month:'short'})}
+function clock(v){return new Date(v).toLocaleDateString(window.AelitaUI?.en?'en-GB':'ru-RU',{day:'numeric',month:'short'})}
 function tagged(){
   const raw=$('url').value.trim(),values={};for(const k of UTM.keys)values[k]=$(k).value;
   return UTM.build(raw,values)
@@ -363,7 +363,7 @@ function openItem(item,label,warning){
     })));
     fields.push(action('Убрать из коллекции',()=>confirmBox('Убрать ссылку','Сам адрес останется доступен по коду. Удалится только запись из вашей коллекции.','Убрать',async()=>{await change(d=>{d.items=d.items.filter(x=>x.code!==item.code)});close();notify('Убрано из коллекции')}),'row danger'))
   }
-  sheet(label||item.title||'Короткая ссылка',...fields)
+  sheet(label||item.title||'Короткая ссылка',...fields);if(!label&&item.title)$('modal-title').translate=false;
 }
 function paint(where,rows,empty){
   const node=$(where);node.replaceChildren();
@@ -373,7 +373,7 @@ function paint(where,rows,empty){
   const frag=document.createDocumentFragment();
   for(const item of rows){
     const entry=el('div','','entry'),details=action('',()=>openItem(item),'item');
-    details.append(el('span',item.title||new URL(item.url).hostname),el('small',host+'/'+item.code+'  ·  '+clock(item.time)));
+    const savedTitle=el('span',item.title||new URL(item.url).hostname);savedTitle.translate=false;details.append(savedTitle,el('small',host+'/'+item.code+'  ·  '+clock(item.time)));
     const copyLink=action('',()=>copy(prefix+item.code),'icon','copy');copyLink.setAttribute('aria-label','Копировать '+item.code);
     const star=action('',()=>favor(item.code),'icon','star');star.setAttribute('aria-label',item.star?'Убрать из избранного':'В избранное');star.setAttribute('aria-pressed',String(item.star));
     entry.append(details,star,copyLink);frag.append(entry)
@@ -382,6 +382,7 @@ function paint(where,rows,empty){
 }
 function render(){
   const {name,items}=state.doc;
+  $('who').translate=!name;$('my-name').translate=!name;
   $('who').textContent=name||(state.rev?'Мой кабинет':'На устройстве');
   $('signal').dataset.state=state.dirty?'dirty':state.rev&&online?'online':'local';
   $('my-name').textContent=name||'Мой кабинет';
