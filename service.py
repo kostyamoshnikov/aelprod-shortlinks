@@ -1356,10 +1356,19 @@ async def headers(request, call_next):
     if path.startswith("/analytics/") or path.endswith(("/stats", "/clicks.csv")):
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Cache-Control"] = "no-store"
+    if path in {'/telegram.html', '/assets/telegram.html'}:
+        response.headers["Content-Security-Policy"] = ("default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-sDt3yrYqh4EUX/obU4+QuEa4AUmKR1Eu4nF7IjwXGZg='; style-src 'sha256-JWpqt2wCzdY/K/FXINErtO3VG3OLXP7YiGJHm280A/o='; img-src 'self'; object-src 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.web.telegram.org; base-uri 'none'")
     response.headers.setdefault("Cache-Control", "no-store")
     if request.url.path != "/":
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
     return response
+
+
+async def mobile_file(request):
+    # Fixed, public paths only. User input is never used as a filename.
+    names = {"/mobile-sw.js": ("mobile-sw.js", "application/javascript"), "/.well-known/assetlinks.json": ("assetlinks.json", "application/json"), "/telegram.html": ("telegram.html", "text/html")}
+    filename, mime = names[request.url.path]
+    return Response((ROOT / "assets" / filename).read_bytes(), media_type=mime)
 
 
 app = Starlette(
@@ -1367,6 +1376,9 @@ app = Starlette(
     middleware=[Middleware(BaseHTTPMiddleware, dispatch=headers)],
     routes=[
         Route("/", home),
+        Route("/mobile-sw.js", mobile_file),
+        Route("/.well-known/assetlinks.json", mobile_file),
+        Route("/telegram.html", mobile_file),
         Route("/privacy", privacy),
         Route("/me/", personal.book),
         Route("/api/book", personal_api, methods=["GET","POST"]),

@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "name": "AELITA Links",
+  "short_name": "AELITA Links",
+  "lang": "ru",
+  "display": "standalone",
+  "theme_color": "#111114",
+  "background_color": "#111114",
+  "icons": [
+    {
+      "src": "/assets/pwa-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/pwa-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

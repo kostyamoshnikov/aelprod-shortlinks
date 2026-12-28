@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "ru.aelprod.links.web",
+      "sha256_cert_fingerprints": [
+        "F0:A6:B0:3B:3C:1B:A0:DE:4A:40:19:19:84:A2:21:A3:DE:E0:A1:18:7C:60:A3:AB:15:C9:23:42:A6:FE:0A:0C"
+      ]
+    }
+  }
+]
