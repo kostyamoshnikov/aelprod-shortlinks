@@ -269,3 +269,39 @@ td { overflow-wrap: anywhere; }
 .stats-person select { margin-top: 6px; max-width: 100%; }
 .stats-person input[type=checkbox] { width: 18px; height: 18px; vertical-align: middle; accent-color: var(--accent); }
 .stats-person label:has(input[type=checkbox]) { display: flex; align-items: center; gap: 8px; }
+
+/* AELITA Links 2.0 */
+[hidden]{display:none!important}
+.masthead .brand{font-weight:500;letter-spacing:.14em}
+.masthead .brand span{letter-spacing:.19em;font-size:.65rem}
+.masthead nav a{display:inline-flex;align-items:center;min-height:40px}
+.hero-copy,.link-actions>*,.local-output>*{min-width:0}
+.hero .domain{margin-bottom:14px;font-size:.7rem}
+.tag-toggle{display:flex;align-items:center;gap:10px;cursor:pointer;min-height:42px;margin-top:6px}
+.tag-toggle input{width:18px;min-height:18px;height:18px;margin:0;accent-color:var(--gold)}
+#quick-tags{display:grid;grid-template-columns:2fr 3fr;gap:10px;margin-bottom:12px}
+#quick-tags label{min-width:0}
+#quick-tags :is(select,input){margin-top:5px}
+.link-actions{display:flex;gap:10px;flex-wrap:wrap}
+.link-actions>*{margin:0;flex:1 1 130px;padding:11px 10px}
+.link-actions .link-submit{order:-1}
+#offline-notice{font-size:.84rem;color:var(--sand)}
+.local-output{border-top:1px solid var(--line);margin-top:22px;padding:22px 0 0;display:grid;gap:16px;grid-template-columns:minmax(100px,32%) 1fr;align-items:center}
+#local-code{width:100%;height:auto;max-width:250px;display:block;margin:auto;image-rendering:pixelated}
+#local-value{font:400 .86rem/1.45 var(--text);padding:8px 0;width:100%;border:none;color:var(--bone);resize:vertical;background:transparent}
+.local-output .link-actions>*{font-size:.84rem;flex-basis:115px}
+.install-actions{font-size:.87rem;margin-top:18px;color:var(--sand)}
+.utm-result #make-qr{margin-top:12px;width:100%}
+@media(max-width:1000px){.local-output{grid-template-columns:1fr}.footer-inner{flex-wrap:wrap}}
+@media(max-width:680px){
+ .masthead .masthead-inner{padding:10px 0 4px;gap:4px}
+ .masthead nav{gap:5px;order:3;flex-basis:100%;justify-content:space-between}
+ .masthead nav a{font-size:.79rem}
+ .masthead #ae-locale{margin-left:auto}
+ #quick-tags{grid-template-columns:1fr}
+ .hero .check-form{margin-top:16px}
+ .hero-art{aspect-ratio:2.2}
+ .footer{margin-top:34px}
+ .link-actions>*{font-size:.9rem}
+ .link-input button{padding-inline:8px;font-size:.84rem}
+}

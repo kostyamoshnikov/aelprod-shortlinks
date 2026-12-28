@@ -1,33 +1,53 @@
 'use strict';
-const CACHE='pwa-links-1',FAMILY=CACHE.slice(0,CACHE.lastIndexOf('-')+1);
-const pages=new Set([]);
-const fixed=['/assets/pwa-192.png','/assets/pwa-512.png','/assets/app.webmanifest','/assets/mobile-register.js'];
-self.addEventListener('install',event=>event.waitUntil((async()=>{
+const CACHE='pwa-links-20';
+const pages=new Set(['/','/links/','/qr/','/utm/','/telegram/','/telegram.html','/assets/telegram.html']);
+const files=new Set(['pwa-192.png','pwa-512.png','icon.png','hero.jpg','app.webmanifest',
+ 'locale-ru-en.css','locale-ru-en.js','fonts.css','service.css?v=20','home.js?v=10','utm.js?v=12',
+ 'mobile-register.js','qrcode.js','links.js'].map(x=>'/assets/'+x));
+for(const lang of ['latin','cyrillic'])for(const weight of [300,400,500])
+ for(const font of ['inter','montserrat'])files.add('/assets/fonts/'+font+'-'+lang+'-'+weight+'-normal.woff2');
+function canonical(p) {
+ if(p==='/links/')return '/';
+ if(p==='/telegram.html'||p==='/assets/telegram.html')return '/telegram/';
+ return p;
+}
+function requestFor(p){
+ return new Request(new URL(p,self.location.origin),{credentials:'omit',referrerPolicy:'no-referrer',
+   cache:'no-store',mode:'same-origin',redirect:'error'});
+}
+async function load(p){
+ const key=requestFor(p),r=await fetch(key);
+ if(r.status!==200||r.type!=='basic'||r.redirected||/private|no-store/i.test(r.headers.get('cache-control')||'')||
+    /cookie|authorization|\*/i.test(r.headers.get('vary')||''))throw Error('Unavailable static file '+p);
+ return [key,r];
+}
+self.addEventListener('install',e=>e.waitUntil((async()=>{
+ const keys=new Set([...Array.from(pages,canonical),...files]);
+ const responses=await Promise.all(Array.from(keys,load));
  const c=await caches.open(CACHE);
- await c.addAll(fixed);
+ await Promise.all(responses.map(([k,r])=>c.put(k,r)));
  await self.skipWaiting();
 })()));
-self.addEventListener('activate',event=>event.waitUntil((async()=>{
- for(const name of await caches.keys())if(name.startsWith(FAMILY)&&name!==CACHE)await caches.delete(name);
+self.addEventListener('activate',e=>e.waitUntil((async()=>{
+ for(const k of await caches.keys())if(/^pwa-links-\d+$/.test(k)&&k!==CACHE)await caches.delete(k);
  await self.clients.claim();
 })()));
-self.addEventListener('fetch',event=>{
- const r=event.request,u=new URL(r.url);
- if(r.method!=='GET'||u.origin!==location.origin||u.search||r.headers.has('authorization'))return;
- const asset=fixed.includes(u.pathname),publicHome=pages.has(u.pathname)&&r.mode==='navigate';
- if(!asset&&!publicHome&&!(r.mode==='navigate'&&u.pathname==='/'))return;
- event.respondWith((async()=>{
-  try{
-   const result=await fetch(r);
-   if((asset||publicHome)&&result.status===200&&!result.redirected&&result.type==='basic'&&!/private|no-store/i.test(result.headers.get('cache-control')||'')){
-     try{await (await caches.open(CACHE)).put(r,result.clone())}catch{}
-   }
-   return result
-  }catch{
-   const previous=await (await caches.open(CACHE)).match(r);
-   if(previous)return previous;
-   if(!asset)return new Response('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AELITA Links</title><main><h1>AELITA Links</h1><p>Нет связи. Подключитесь к интернету и откройте страницу ещё раз.</p><p lang="en">You are offline. Reconnect and retry.</p><a href="/">Повторить · Retry</a></main></html>',{status:503,headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'}});
-   return Response.error()
-  }
- })())
+self.addEventListener('fetch',e=>{
+ const r=e.request,u=new URL(r.url);
+ if(r.method!=='GET'||u.origin!==self.location.origin)return;
+ const page=r.mode==='navigate'&&pages.has(u.pathname)&&['','?lang=en','?lang=ru'].includes(u.search);
+ const asset=files.has(u.pathname+u.search);
+ if((!page&&!asset)||r.headers.has('authorization')||r.headers.has('range')||r.cache==='no-store')return;
+ // Only fixed public release files. Never persist a user's request or a runtime response.
+ const key=requestFor(page?canonical(u.pathname):u.pathname+u.search);
+ e.respondWith((async()=>{
+   let cached;
+   try{cached=await (await caches.open(CACHE)).match(key)}catch{}
+   if(asset&&cached)return cached;
+   try{
+     const response=await fetch(key);
+     if(response.status<500||!cached)return response;
+   }catch(err){if(!cached)throw err}
+   return cached;
+ })());
 });

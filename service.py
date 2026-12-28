@@ -409,6 +409,11 @@ def request_origin(request):
     return request.app.state.config["origin"]
 
 
+TOOLS = {"utm", "qr", "telegram", "links", "me"}
+TG_PATHS = {"/telegram/", "/telegram.html", "/assets/telegram.html"}
+PUBLIC_PAGES = TG_PATHS | {"/", "/utm/", "/qr/", "/links/"}
+
+
 def home(request, *, address="", error="", status=200):
     mark = (ROOT / "templates" / "aelita-mark.html").read_text(encoding="utf-8")
     short_hosts = escape(f"{urlsplit(SHORT_DOMAIN).hostname} {AMVERA_HOST}")
@@ -416,14 +421,22 @@ def home(request, *, address="", error="", status=200):
     body = render("home", mark=mark, short_hosts=short_hosts, address=escape(address[:1600]),
                   feedback=escape(error), feedback_attributes=feedback_attributes,
                   invalid=' aria-invalid="true"' if error and status == 400 else "")
-    return page("Короткие ссылки Аэлиты", body, status,
+    scripts = ('<script defer src="/assets/home.js?v=10"></script>'
+               '<script defer src="/assets/utm.js?v=12"></script>'
+               '<script defer src="/assets/qrcode.js"></script>'
+               '<script defer src="/assets/links.js"></script>')
+    if request.url.path in TG_PATHS:
+        scripts += '<script async id="tg-api" src="https://telegram.org/js/telegram-web-app.js"></script>'
+    return page("AELITA Links 2.0", body, status,
                 robots="index,follow" if status == 200 else "noindex,nofollow",
-                scripts='<script defer src="/assets/home.js?v=10"></script>')
+                scripts=scripts)
 
 
 def utm_builder(request):
     return page("Генератор UTM-меток", render("utm", fields=render("utm-fields")),
-                scripts='<script defer src="/assets/utm.js?v=12"></script>')
+                scripts=('<script defer src="/assets/utm.js?v=12"></script>'
+                         '<script defer src="/assets/qrcode.js"></script>'
+                         '<script defer src="/assets/links.js"></script>'))
 
 
 QR_SCRIPTS = ('<script defer src="/assets/qrcode.js"></script>'
@@ -479,9 +492,9 @@ def redirect(request):
     config = request.app.state.config
     code = request.path_params["code"]
     row = lookup(config, code)
-    # An existing /utm short code must keep its destination and counter.
-    if code == "utm" and row is None:
-        return RedirectResponse("/utm/", status_code=307)
+    # Look up legacy codes and aliases before resolving any public tool.
+    if code in TOOLS and row is None:
+        return RedirectResponse(f"/{code}/", status_code=307)
     if row is None or not row["active"]:
         return verify(request)
     try:
@@ -1050,7 +1063,7 @@ def code_in_use(conn, code):
 def generate_short_code(conn):
     for _ in range(8):
         code = "".join(secrets.choice(SHORT_CODE_ALPHABET) for _ in range(SHORT_CODE_LENGTH))
-        if valid_code(code) and not code_in_use(conn, code):
+        if valid_code(code) and code not in TOOLS and not code_in_use(conn, code):
             return code
     raise ValueError("Не удалось подобрать короткий код. Попробуй ещё раз.")
 
@@ -1087,6 +1100,8 @@ def save_link(config, fields, *, public=False):
     else:
         kind = checked_link_kind(fields.get("kind", "aelita"), destination)
         code = fields.get("code", "").strip()
+        if code in TOOLS - {"utm"} and lookup(config, code) is None:
+            raise ValueError("Этот адрес занят разделом AELITA Links.")
         if code == "analytics" and lookup(config, code) is None:
             raise ValueError("Код analytics занят разделом статистики.")
         if code == "utm" and lookup(config, code) is None:
@@ -1356,9 +1371,20 @@ async def headers(request, call_next):
     if path.startswith("/analytics/") or path.endswith(("/stats", "/clicks.csv")):
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Cache-Control"] = "no-store"
-    if path in {'/telegram.html', '/assets/telegram.html'}:
-        response.headers["Content-Security-Policy"] = ("default-src 'none'; script-src https://telegram.org/js/telegram-web-app.js 'sha256-sDt3yrYqh4EUX/obU4+QuEa4AUmKR1Eu4nF7IjwXGZg='; style-src 'sha256-JWpqt2wCzdY/K/FXINErtO3VG3OLXP7YiGJHm280A/o='; img-src 'self'; object-src 'none'; form-action 'none'; frame-ancestors https://web.telegram.org https://*.web.telegram.org; base-uri 'none'")
-    response.headers.setdefault("Cache-Control", "no-store")
+    if path == "/assets/Links-TWA-2.0.apk":
+        response.headers["Content-Type"] = "application/vnd.android.package-archive"
+        response.headers["Content-Disposition"] = 'attachment; filename="Links-TWA-2.0.apk"'
+    if path in TG_PATHS:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' https://telegram.org/js/telegram-web-app.js; "
+            "img-src 'self' data:; object-src 'none'; form-action 'self'; base-uri 'none'; "
+            "frame-ancestors https://web.telegram.org https://*.web.telegram.org")
+    if path in PUBLIC_PAGES:
+        response.headers["Referrer-Policy"] = "same-origin"
+    public = (request.method == 'GET' and response.status_code == 200
+              and not request.headers.get("authorization") and "set-cookie" not in response.headers
+              and ((not request.url.query and path in PUBLIC_PAGES) or (path.startswith("/assets/") and (not request.url.query or request.url.query in {"v=20", "v=10", "v=12"}))))
+    response.headers['Cache-Control'] = 'public, max-age=0, must-revalidate' if public else 'no-store'
     if request.url.path != "/":
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
     return response
@@ -1366,7 +1392,7 @@ async def headers(request, call_next):
 
 async def mobile_file(request):
     # Fixed, public paths only. User input is never used as a filename.
-    names = {"/mobile-sw.js": ("mobile-sw.js", "application/javascript"), "/.well-known/assetlinks.json": ("assetlinks.json", "application/json"), "/telegram.html": ("telegram.html", "text/html")}
+    names = {"/mobile-sw.js": ("mobile-sw.js", "application/javascript"), "/.well-known/assetlinks.json": ("assetlinks.json", "application/json")}
     filename, mime = names[request.url.path]
     return Response((ROOT / "assets" / filename).read_bytes(), media_type=mime)
 
@@ -1378,7 +1404,11 @@ app = Starlette(
         Route("/", home),
         Route("/mobile-sw.js", mobile_file),
         Route("/.well-known/assetlinks.json", mobile_file),
-        Route("/telegram.html", mobile_file),
+        Route("/telegram.html", home),
+        Route("/assets/telegram.html", home),
+        Route("/telegram/", home),
+        Route("/links/", home),
+        Route("/qr/", home),
         Route("/privacy", privacy),
         Route("/me/", personal.book),
         Route("/api/book", personal_api, methods=["GET","POST"]),
@@ -1408,3 +1438,10 @@ app = Starlette(
         Route("/{code}", redirect),
     ],
 )
+
+
+def configure_crypto(config):
+    key = data_key(config['db'].with_name(config['db'].name+'.key'), required=True)
+    cipher_key=hmac.digest(key,b'aelprod/fernet/v1','sha256')
+    config['destination_cipher']=Fernet(base64.urlsafe_b64encode(cipher_key))
+    config['destination_index_key']=hmac.digest(key,b'aelprod/destination-index/v1','sha256')

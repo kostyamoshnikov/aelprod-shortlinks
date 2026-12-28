@@ -1,7 +1,8 @@
 <section class="shell hero" aria-labelledby="main-title">
   <div class="hero-copy">
-    <h1 id="main-title">Короткие ссылки <em>Аэлиты</em></h1>
-    <p class="intro">Вставьте адрес страницы, короткую ссылку или её код.</p>
+    <p class="domain">AELITA LINKS &nbsp; / &nbsp; 2.0</p>
+    <h1 id="main-title">Ссылки <em>и QR-коды</em></h1>
+    <p class="intro">Вставьте адрес страницы или проверьте короткую ссылку. QR и UTM работают без интернета.</p>
     <form id="link-entry" class="check-form" method="post" action="/api/shorten" data-short-hosts="$short_hosts">
       <label for="link">Ссылка или код</label>
       <div class="link-input">
@@ -10,10 +11,27 @@
         <button id="clear-link" class="secondary" type="button" hidden>Очистить</button>
       </div>
       <p id="link-feedback" class="form-feedback"$feedback_attributes>$feedback</p>
+      <label class="tag-toggle" hidden><input type="checkbox" id="add-tags"> <span>Добавить UTM-метки</span></label>
+      <div id="quick-tags" hidden>
+        <label>Канал<select id="channel-choice"><option value="telegram">Telegram</option><option value="vk">VK</option><option value="email">Email</option><option value="print">Афиша</option><option value="partner">Партнёр</option></select></label>
+        <label>Кампания<input id="campaign-name" placeholder="premiere_2027" maxlength="120" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="link-actions">
+      <button type="button" id="make-qr" class="secondary" hidden>Создать QR-код</button>
       <button id="submit-link" class="link-submit" type="submit">Сократить</button>
+      </div>
+      <p id="offline-notice" hidden>Без сети доступны QR и UTM. Для сокращения и проверки нужна связь.</p>
       <noscript><button class="link-submit secondary" type="submit" formaction="/check" formmethod="get">Проверить</button></noscript>
     </form>
-    <a class="builder-link" href="/utm/">Добавить UTM-метки <span aria-hidden="true">→</span></a>
+    <section class="local-output" id="local-result" aria-live="polite" hidden>
+      <canvas id="local-code" role="img" aria-label="QR"></canvas>
+      <div><textarea id="local-value" rows="3" readonly aria-label="URL" spellcheck="false"></textarea>
+      <div class="link-actions"><a class="button" id="local-png" download="aelita-qr.png">Скачать PNG</a>
+      <button type="button" class="secondary" id="local-copy">Скопировать</button></div></div>
+    </section>
+    <a class="builder-link" href="/utm/">Все параметры UTM <span aria-hidden="true">→</span></a>
+    <div class="install-actions" hidden><a href="/assets/Links-TWA-2.0.apk" download id="apk" hidden>Скачать для Android</a><button id="install" class="text-button" type="button" hidden>Установить приложение</button>
+    <span id="ios" hidden>В Safari выберите «Поделиться» → «На экран Домой».</span></div>
   </div>
   <div class="hero-art" aria-hidden="true">
     <img src="/assets/hero.jpg" alt="" fetchpriority="high">

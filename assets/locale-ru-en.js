@@ -462,14 +462,43 @@
   "← Отчёты CREW": "← CREW reports",
   "Личный кабинет": "Personal account"
 });
+  Object.assign(words,{
+  "Перейти по ссылке":"Follow link", "Открыть напрямую":"Open directly", "Сделать короче":"Shorten further", "Куда ведёт":"Destination",
+  "Этот адрес занят разделом AELITA Links.": "This address is reserved for AELITA Links.",
+  "Ссылки": "Links",
+  "и QR-коды": "and QR codes",
+  "Вставьте адрес страницы или проверьте короткую ссылку. QR и UTM работают без интернета.": "Enter a page URL or check a short link. QR codes and UTM tags work offline.",
+  "Создать QR-код": "Create QR code",
+  "Все параметры UTM": "All UTM options",
+  "Без сети доступны QR и UTM. Для сокращения и проверки нужна связь.": "QR codes and UTM tags work offline. Connect to shorten or check a link.",
+  "Установить приложение": "Install app",
+  "В Safari выберите «Поделиться» → «На экран Домой».": "In Safari, choose Share → Add to Home Screen.",
+  "Проверьте адрес и название кампании.": "Check the URL and campaign name.",
+  "Укажите ссылку без логина и пароля.": "Enter a URL without credentials.",
+  "Скопировано": "Copied",
+  "Выделено": "Selected",
+  "QR-код для ссылки": "QR code for a link",
+  "Укажите полный адрес до сокращения.": "Enter the full URL before shortening.",
+  "Скачать для Android": "Download for Android",
+  "Открыть в браузере": "Open in browser",
+  "Вернуться в AELITA Links": "Back to AELITA Links"
+});
   const kind = 'links', pref = 'aelita_' + kind + '_locale_v1';
   const attributes = ['aria-label', 'placeholder', 'title', 'alt'];
   const skip = 'script,style,noscript,code,pre,textarea,template,svg,[contenteditable],[translate=no],[data-untranslated],#ae-locale,.url,.short-code,.ym-hide-content,.raw,[data-admin-content]';
   const original = new WeakMap();
   const url = new URL(location.href);
-  let en = false;
-  try { en = localStorage.getItem(pref) === 'en'; } catch {}
-  if (['ru','en'].includes(url.searchParams.get('lang'))) en = url.searchParams.get('lang') === 'en';
+  const langs=url.searchParams.getAll('lang');
+  let choice=langs.length===1&&['ru','en'].includes(langs[0])?langs[0]:null;
+  try {
+    if(choice) localStorage.setItem(pref,choice);
+    else choice=localStorage.getItem(pref);
+  } catch {}
+  let en = choice==='en' || (choice!=='ru' && /^en/i.test(navigator.language));
+  function telegramLanguage(){
+    const language=window.Telegram?.WebApp?.initDataUnsafe?.user?.language_code;
+    if(!choice && language){en=!/^ru/i.test(language);paint()}
+  }
   const word = s => words[s] ?? s;
   function phrase(key) {
     if (words[key]) return words[key];
@@ -535,6 +564,13 @@
   }
   control.onclick=()=>{
     en=!en;
+    choice=en?'en':'ru';
+    if (['/', '/links/', '/qr/', '/utm/', '/telegram/', '/telegram.html','/assets/telegram.html'].includes(location.pathname)){
+      try {
+        const rest=location.search.slice(1).split('&').filter(v=>v&&!new URLSearchParams(v).has('lang'));
+        history.replaceState(history.state,'',location.pathname+'?'+[...rest,'lang='+choice].join('&')+location.hash);
+      }catch{}
+    }
     try{localStorage.setItem(pref,en?'en':'ru')}catch{}
     paint();
     window.dispatchEvent(new CustomEvent('aelita-locale',{detail:en?'en':'ru'}));
@@ -544,6 +580,8 @@
     const header=document.querySelector('header .frame,header.top,.masthead-inner,.topline');
     if(header)header.append(control);else document.body.prepend(control);
     paint();
+    telegramLanguage();
+    document.getElementById('tg-api')?.addEventListener('load',telegramLanguage,{once:true});
     new MutationObserver(records=>{
       const changes=new Set();
       for(const r of records) {

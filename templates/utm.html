@@ -18,6 +18,14 @@
         <button type="submit" id="utm-shorten" disabled>Сократить →</button>
         <button type="button" id="utm-copy" class="secondary" disabled>Скопировать</button>
       </div>
+      <button type="button" id="make-qr" class="secondary" hidden>Создать QR-код</button>
+      <p id="offline-notice" hidden>Без сети доступны QR и UTM. Для сокращения и проверки нужна связь.</p>
+    <section class="local-output" id="local-result" aria-live="polite" hidden>
+      <canvas id="local-code" role="img" aria-label="QR"></canvas>
+      <div><textarea id="local-value" rows="3" readonly aria-label="URL" spellcheck="false"></textarea>
+      <div class="link-actions"><a class="button" id="local-png" download="aelita-qr.png">Скачать PNG</a>
+      <button type="button" class="secondary" id="local-copy">Скопировать</button></div></div>
+    </section>
       <output id="utm-feedback" aria-live="polite"></output>
       <p class="muted hint">Вставляйте только публичный адрес. Метки увидит каждый, у кого есть ссылка.</p>
       <p class="hint"><a href="/admin/login">Кабинет команды</a> · Свой код и размещения</p>

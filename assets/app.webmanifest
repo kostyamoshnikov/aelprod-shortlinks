@@ -2,7 +2,7 @@
   "id": "/",
   "start_url": "/",
   "scope": "/",
-  "name": "AELITA Links",
+  "name": "AELITA Links 2.0",
   "short_name": "AELITA Links",
   "lang": "ru",
   "display": "standalone",
@@ -20,6 +20,16 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "QR",
+      "url": "/qr/"
+    },
+    {
+      "name": "UTM",
+      "url": "/utm/"
     }
   ]
 }
