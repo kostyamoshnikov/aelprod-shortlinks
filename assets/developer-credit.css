@@ -1,0 +1,51 @@
+/* Development attribution, shared by websites and their app views. */
+[data-orgculture-credit] {
+  box-sizing: border-box;
+  display: block;
+  flex: 0 0 100%;
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: 100%;
+  margin: 1rem 0 0;
+  padding: 0;
+  font: inherit;
+  font-size: .875rem;
+  line-height: 1.6;
+  letter-spacing: normal;
+  color: inherit;
+  text-align: center;
+  text-transform: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-orgculture-credit] a[data-credit-link] {
+  display: inline;
+  min-width: 0;
+  min-height: 0;
+  padding: .2em 0;
+  font: inherit;
+  color: inherit;
+  white-space: normal;
+  text-decoration: underline;
+  text-underline-offset: .16em;
+}
+[data-orgculture-credit] a[data-credit-link]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 4px;
+}
+footer.orgculture-development-footer {
+  position: static;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 1rem max(1rem, env(safe-area-inset-left), env(safe-area-inset-right)) calc(1.5rem + env(safe-area-inset-bottom));
+  background: transparent;
+  color: inherit;
+  grid-column: 1 / -1;
+  flex: 0 0 auto;
+}
+@media print {
+  [data-orgculture-credit] { font-size: 9pt; }
+}
