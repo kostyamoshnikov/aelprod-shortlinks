@@ -1371,9 +1371,10 @@ async def headers(request, call_next):
     if path.startswith("/analytics/") or path.endswith(("/stats", "/clicks.csv")):
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Cache-Control"] = "no-store"
-    if path == "/assets/Links-TWA-2.0.apk":
+    apk = re.fullmatch(r"/assets/(Links-TWA-2\.0\.apk|AELITA-Links-[0-9]+\.[0-9]+(?:\.[0-9]+)?\.apk)", path)
+    if apk and response.status_code in (200, 206):
         response.headers["Content-Type"] = "application/vnd.android.package-archive"
-        response.headers["Content-Disposition"] = 'attachment; filename="Links-TWA-2.0.apk"'
+        response.headers["Content-Disposition"] = f'attachment; filename="{apk.group(1)}"'
     if path in TG_PATHS:
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self' https://telegram.org/js/telegram-web-app.js; "

@@ -188,7 +188,7 @@
   summary{cursor:pointer;padding:12px 0;min-height:44px;font-weight:600}
   .copy{overflow-wrap:anywhere;line-height:1.65}
   .copy p{margin:0 0 .85em}
-  @media(max-width:440px){.controls .main{flex-basis:100%}.opts{gap:0}.opts label{flex-basis:100%}.head{gap:5px}h2{font-size:1.14rem}.step{font-size:.94rem;padding:8px}}
+  @media(max-width:440px){.controls .main,.controls .main:hover{flex-basis:100%}.opts{gap:0}.opts label{flex-basis:100%}.head{gap:5px}h2{font-size:1.14rem}.step{font-size:.94rem;padding:8px}}
   :host{position:fixed;left:max(12px,env(safe-area-inset-left));bottom:calc(16px + env(safe-area-inset-bottom,0px) + var(--reader-lift,0px));z-index:1020;width:auto;max-width:calc(100vw - 24px);font:500 16px/1.35 system-ui,sans-serif;pointer-events:none}
   .strip{max-width:none;gap:0;pointer-events:auto}.strip:before,.strip:after{display:none}
   dialog{pointer-events:auto}

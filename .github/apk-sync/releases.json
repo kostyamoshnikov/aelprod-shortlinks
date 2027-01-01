@@ -1,0 +1,47 @@
+{
+  "kashtanka-artist-site": {
+    "tag_name": "android-1.1.2",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-31T18:13:54Z",
+    "assets": [
+      {
+        "name": "Robot-Kashtanka-1.1.2.apk",
+        "size": 25541431,
+        "digest": "sha256:835a0d49323b79a4f85e1eb70f13230980966b1584d49e16f95ef64549faf4fb",
+        "browser_download_url": "https://github.com/treplevrobot-lang/kashtanka-artist-site/releases/download/android-1.1.2/Robot-Kashtanka-1.1.2.apk",
+        "state": "uploaded"
+      }
+    ]
+  },
+  "robot-kostya-site": {
+    "tag_name": "android-1.1.2",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-31T18:13:55Z",
+    "assets": [
+      {
+        "name": "Robot-Kostya-1.1.2.apk",
+        "size": 19597541,
+        "digest": "sha256:0f4653d4afc5f7724d846ebc5d41aefcb4c57a4c80a7b1bd3874b507e1462ba3",
+        "browser_download_url": "https://github.com/treplevrobot-lang/robot-kostya-site/releases/download/android-1.1.2/Robot-Kostya-1.1.2.apk",
+        "state": "uploaded"
+      }
+    ]
+  },
+  "theatre": {
+    "tag_name": "android-1.1.2",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-31T18:13:55Z",
+    "assets": [
+      {
+        "name": "Interactive-Theatre-1.1.2.apk",
+        "size": 34218591,
+        "digest": "sha256:3ca7234b9c8ba4454492ad8fdb68dec5be08fdc6a507ab75f241bcf3646cc5ee",
+        "browser_download_url": "https://github.com/treplevrobot-lang/theatre/releases/download/android-1.1.2/Interactive-Theatre-1.1.2.apk",
+        "state": "uploaded"
+      }
+    ]
+  }
+}

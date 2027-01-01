@@ -1,5 +1,5 @@
 'use strict';
-const CACHE='pwa-links-22';
+const CACHE='pwa-links-23';
 const pages=new Set(['/','/links/','/qr/','/utm/','/telegram/','/telegram.html','/assets/telegram.html']);
 const files=new Set(['page-reader.js','pwa-192.png','pwa-512.png','icon.png','hero.jpg','app.webmanifest',
  'developer-credit.css','developer-credit.js','locale-ru-en.css','locale-ru-en.js','fonts.css','service.css?v=20','home.js?v=10','utm.js?v=12',
